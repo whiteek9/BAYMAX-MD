@@ -19,6 +19,7 @@ const { cleanNumber, numberProblem } = require('./lib/pairing')
 const { resolvePublicPort } = require('./lib/hosting')
 const { sessionCapacity, staggerDelayMs, childRestartDelayMs } = require('./lib/session-capacity')
 const appearance = require('./lib/telegram-appearance')
+const { createPollErrorLogger, pollBackoffMs, classifyTelegramError } = require('./lib/telegram-polling')
 
 if (!tg.enabled()) {
   console.error('[telegram] TELEGRAM_BOT_TOKEN is missing or invalid. Get it from @BotFather and set it in the Startup tab / .env.')
@@ -677,7 +678,12 @@ async function handleCallback(q) {
 
 async function poll() {
   let offset = 0
-  await tg.call('deleteWebhook', {}).catch(() => {})
+  const pollLog = createPollErrorLogger()
+  let failures = 0
+  await tg.call('deleteWebhook', {}).catch((e) => {
+    const info = classifyTelegramError(e)
+    console.warn(`[telegram] deleteWebhook failed (${info.kind}): ${info.detail} — ${info.hint}`)
+  })
   const profile = appearance.botProfile(BOT_NAME)
   await tg.call('setMyCommands', { commands: profile.commands }).catch(() => {})
   await tg.call('setMyName', { name: profile.name }).catch(() => {})
@@ -686,7 +692,11 @@ async function poll() {
   void applyProfilePhoto()
   while (!shuttingDown) {
     try {
-      const updates = await tg.call('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] }, 65000)
+      // 25s long-poll (was 50s): many panels/proxies kill connections held
+      // longer than ~30s, which showed up as endless "fetch failed".
+      const updates = await tg.call('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, 40000)
+      failures = 0
+      pollLog.success()
       for (const u of updates) {
         offset = u.update_id + 1
         const m = u.message
@@ -698,8 +708,10 @@ async function poll() {
         else if (u.callback_query) handleCallback(u.callback_query).catch((e) => console.error('[telegram] button error:', e.message))
       }
     } catch (error) {
-      console.error('[telegram] polling error:', error.message)
-      await sleep((error.retryAfter || 5) * 1000)
+      failures += 1
+      const retryMs = pollBackoffMs(failures, classifyTelegramError(error))
+      pollLog.failure(error, retryMs)
+      await sleep(retryMs)
     }
   }
 }
@@ -713,8 +725,13 @@ require('./lib/fatal-recovery').installFatalRecovery({ name: 'telegram' })
       startSessionStaggered(phone)
     }
   }
-  const me = await tg.call('getMe').catch((e) => { console.error('[telegram] Telegram unavailable; local WhatsApp sessions will still start:', e.message); return null })
-  if (me) console.log(`[telegram] signed in as @${me.username}`)
+  const probe = await tg.checkConnectivity()
+  if (probe.ok) console.log(`[telegram] signed in as @${probe.me.username} (api ${probe.base}, ${probe.ms}ms)`)
+  else {
+    console.error(`[telegram] cannot reach Telegram (${probe.info.kind}): ${probe.info.detail}`)
+    console.error(`[telegram] ${probe.info.hint}`)
+    console.error('[telegram] local WhatsApp sessions will still start; Telegram polling will keep retrying with backoff.')
+  }
   await loadIndex()
   // Local paired sessions must start even when Telegram backup storage is unreachable.
   for (const [phone, rec] of Object.entries(db.sessions)) {

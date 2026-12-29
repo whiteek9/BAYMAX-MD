@@ -38,14 +38,14 @@ test('local paired WhatsApp sessions start before the first Telegram request', a
   const events = []
   const phone = '254700000000'
   const db = { sessions: { [phone]: { owner: '123' }, '254711111111': { pending: true } }, restrictedPhones: [] }
-  const code = source.slice(source.indexOf(';(async () => {', source.indexOf('// ---------- Startup')) + 1, source.indexOf('  if (me) console.log', source.indexOf('// ---------- Startup'))) + '\n})()'
+  const code = source.slice(source.indexOf(';(async () => {', source.indexOf('// ---------- Startup')) + 1, source.indexOf('  if (probe.ok) console.log', source.indexOf('// ---------- Startup'))) + '\n})()'
   let release
   const blocking = new Promise((resolve) => { release = resolve })
   const task = vm.runInNewContext(code, {
     db, path, SESSIONS_DIR: '/fake/sessions',
     hasCreds: () => true, startSessionStaggered: (number) => { events.push('start:' + number); return {} },
-    tg: { call: () => { events.push('telegram'); return blocking } },
-    console: { error() {} }
+    tg: { checkConnectivity: () => { events.push('telegram'); return blocking } },
+    console: { error() {}, log() {} }
   })
   assert.deepEqual(events, ['start:' + phone, 'telegram'])
   release(null); await task
