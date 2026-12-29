@@ -68,7 +68,7 @@ module.exports = {
           return
         }
         const response = await request(`https://api.github.com/users/${encodeURIComponent(username)}`, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': 'White-MD' }
+          headers: { accept: 'application/vnd.github+json', 'user-agent': 'BAYMAX-MD' }
         }, { retries: 1, label: 'GitHub API', resource: 'https://api.github.com' })
         if (response.status === 404) throw new Error('GitHub user not found')
         if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}`)

@@ -52,7 +52,7 @@ async function loadMedia({ socket, message, jid, logger }, imageOnly = false) {
 async function postFile(url, field, { buffer, info }, label) {
   const form = new FormData()
   form.append(field, new Blob([buffer], { type: info.mimetype }), info.filename)
-  const response = await request(url, { method: 'POST', headers: { 'user-agent': 'White-MD' }, body: form }, { retries: 1, timeoutMs: 60000, label })
+  const response = await request(url, { method: 'POST', headers: { 'user-agent': 'BAYMAX-MD' }, body: form }, { retries: 1, timeoutMs: 60000, label })
   if (!response.ok) throw new Error(`${label} returned HTTP ${response.status}`)
   return response
 }

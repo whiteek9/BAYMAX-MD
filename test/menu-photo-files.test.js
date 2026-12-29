@@ -13,5 +13,5 @@ test('default menu contains the exact four downloaded user photos in screenshot 
     assert.equal(createHash('sha256').update(photo).digest('hex'), hashes[i])
   }
   for (const name of ['menu-local.jpeg', 'menu-fallback.jpeg', 'menu-quote.jpeg', 'menu-quote-thumb.jpeg'])
-    assert.equal(createHash('sha256').update(fs.readFileSync(path.join(__dirname, '../assets', name))).digest('hex'), hashes[0])
+    assert.equal(fs.existsSync(path.join(__dirname, '../assets', name)), false, `${name} old duplicate removed`)
 })

@@ -7,8 +7,8 @@ const path = require('node:path')
 const { createBotArchive } = require('../lib/source-archive')
 const { dataPath, PROJECT_ROOT } = require('../lib/storage')
 
-const API_ARCHIVE = path.join(__dirname, '../../assets/White-MD-APIs.zip')
-const PLUGIN_ARCHIVE = path.join(__dirname, '../../assets/White-MD-Plugins.zip')
+const API_ARCHIVE = path.join(__dirname, '../../assets/BAYMAX-MD-APIs.zip')
+const PLUGIN_ARCHIVE = path.join(__dirname, '../../assets/BAYMAX-MD-Plugins.zip')
 
 function isOwner(message, jid, ownerNumber) {
   if (message?.key?.fromMe) return true
@@ -31,7 +31,7 @@ async function sendArchive({ socket, jid, message, filePath, fileName, caption }
 }
 
 module.exports = {
-  command: ['shareapi', 'plugin', 'sharewhitemd'],
+  command: ['shareapi', 'plugin', 'sharebaymax'],
   description: 'owner-only API, plugin, or complete BAYMAX MD source ZIP sharing',
 
   async execute({ socket, jid, message, command, config }) {
@@ -40,7 +40,7 @@ module.exports = {
       return
     }
 
-    if (command === 'sharewhitemd') {
+    if (command === 'sharebaymax') {
       let archive
       try {
         await socket.sendMessage(jid, { text: 'Preparing the complete BAYMAX MD source ZIP without login sessions, passwords, or downloaded data…' }, { quoted: message })
@@ -58,7 +58,7 @@ module.exports = {
         jid,
         message,
         filePath: API_ARCHIVE,
-        fileName: 'White-MD-APIs.zip',
+        fileName: 'BAYMAX-MD-APIs.zip',
         caption: 'BAYMAX MD API catalog • © Cyberdogg • Credits: Tylor White'
       })
       return
@@ -69,7 +69,7 @@ module.exports = {
       jid,
       message,
       filePath: PLUGIN_ARCHIVE,
-      fileName: 'White-MD-Plugins.zip',
+      fileName: 'BAYMAX-MD-Plugins.zip',
       caption: 'BAYMAX MD plugins • © Cyberdogg • Credits: Tylor White'
     })
   }

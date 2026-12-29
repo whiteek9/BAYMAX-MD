@@ -2,7 +2,7 @@
 // All default entrypoints use Telegram setup and a crash supervisor.
 const [major, minor] = process.versions.node.split('.').map(Number)
 if (major < 20 || (major === 20 && minor < 19) || major === 21 || (major === 22 && minor < 12)) {
-  console.error(`[WHITEMD BETA] Node.js ${process.versions.node} is too old. Choose Node.js 22 in Pterodactyl Startup, then restart.`)
+  console.error(`[BAYMAX MD] Node.js ${process.versions.node} is too old. Choose Node.js 22 in Pterodactyl Startup, then restart.`)
   process.exit(1)
 }
 require('dotenv').config()
@@ -37,7 +37,7 @@ async function start() {
         active: () => !stopping,
         restart: run,
         onFailure: () => { quickCrashes = Date.now() - started < 10000 ? quickCrashes + 1 : 0 },
-        delay: () => { const wait = Math.min(30000, 500 * 2 ** Math.min(Math.max(0, quickCrashes - 1), 6)); console.warn(`[WHITEMD BETA] Bot stopped; restarting in ${wait / 1000}s`); return wait }
+        delay: () => { const wait = Math.min(30000, 500 * 2 ** Math.min(Math.max(0, quickCrashes - 1), 6)); console.warn(`[BAYMAX MD] Bot stopped; restarting in ${wait / 1000}s`); return wait }
       })
       child.on('exit', (code) => { if (stopping) { clearTimeout(stopTimer); process.exit(code ?? 0) } })
     }
@@ -62,4 +62,4 @@ async function start() {
   else if (mode === 'multi' || mode === 'web') require('./manager.js')
   else require('./index.js')
 }
-start().catch((error) => { console.error('[WHITEMD BETA]', error.message); process.exit(error.code === 78 ? 78 : 1) })
+start().catch((error) => { console.error('[BAYMAX MD]', error.message); process.exit(error.code === 78 ? 78 : 1) })

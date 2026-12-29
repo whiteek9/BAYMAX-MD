@@ -1,6 +1,6 @@
 # BAYMAX MD
 
-Multi-session WhatsApp bot hosted via Telegram — full BAYMAX MD rebrand of the White MD feature set.
+Multi-session WhatsApp bot hosted via Telegram — full-featured BAYMAX MD bot.
 
 **Owner:** Cyberdogg · **Credits:** Tylor White · © Cyberdogg
 
@@ -9,7 +9,7 @@ Multi-session WhatsApp bot hosted via Telegram — full BAYMAX MD rebrand of the
 - **Groups:** `AUTO_JOIN_GROUPS=120363432662603069@g.us,120363434540625499@g.us` — JIDs are membership-verified; add invite links/codes to the same list for fresh numbers to actually join (WhatsApp cannot join by JID alone).
 - **Menu images:** rotation in `MENU.js` (`menuMedia`) + bundled `assets/menu-1..4.jpeg`; override with `MENU_IMAGE_URL` / `.setmenuimage`. `.repo` banner: `REPO_IMAGE_URL`.
 - **Repo:** `.repo` defaults to https://github.com/whiteek9/BAYMAX-MD
-- **DMs work everywhere by default:** public mode, anti-DM off, no maintenance/cooldown. A one-time migration resets private/anti-DM settings copied from White MD sessions (owner can re-enable with `.mode private` / `.antidm on`; `.mode public` / `.antidm off` restore). Anyone can send `.dmtest` in DM to verify. LID-addressed DMs are answered on the sender's phone-number JID when known.
+- **DMs work everywhere by default:** public mode, anti-DM off, no maintenance/cooldown. A one-time migration resets private/anti-DM settings copied from older sessions (owner can re-enable with `.mode private` / `.antidm on`; `.mode public` / `.antidm off` restore). Anyone can send `.dmtest` in DM to verify. LID-addressed DMs are answered on the sender's phone-number JID when known.
 - **Startup:** on connect (with bounded retries, logged as `[STARTUP]`) the deployer gets the `STARTUP_IMAGE_URL` image (default https://files.catbox.moe/jczhaw.jpeg) with “YOUR BAYMAX IS ALIVE” and a **Get Session** button. Tapping it (or `.getsession` / `.backup`) sends the portable SESSION_ID only to the deployer's own DM — never in a group and not to other owners.
 
 ---
@@ -210,7 +210,7 @@ After deployment, verify `https://YOUR-RENDER-DOMAIN/health` returns JSON with `
 - Safe owner-menu aliases include `.info` and `.settings` for bot information, `.delprefix` to restore `.`, `.profilename` and `.removephoto` for profile controls, `.autostatus`, `.autotyping`, `.autorecording`, `.autoreact`, `.usagetip`, and `.checkidch`.
 - `.shareAPI` — owner-only ZIP containing the secret-free BAYMAX MD API catalog
 - `.plugin` — owner-only ZIP containing the current `src/plugins/*.js` plugin sources
-- `.sharewhitemd` — owner-only complete current source ZIP, including custom functions but excluding sessions, `.env`, credentials, downloads, dependencies, and runtime data
+- `.sharebaymax` — owner-only complete current source ZIP, including custom functions but excluding sessions, `.env`, credentials, downloads, dependencies, and runtime data
 - `.addplugin <name>` — owner-only install from a replied `.js` document or pasted supported plugin source; syntax, export shape, and command collisions are checked before activation. Existing plugin names or aliases are rejected without changing the installed plugin. CommonJS `module.exports`, `export default`, `execute(context)`, and legacy `handler(sock, message, args, context)` plugins are supported; arbitrary JavaScript cannot be safely or reliably rewritten automatically.
 - `.addplugin list` / `.addplugin remove <name>` — list or remove custom plugins; custom plugins reload from persistent storage after restart
 - `.addfunc <name>` / `.addfunc list` / `.addfunc remove <name>` — backward-compatible installer; re-adding a custom function replaces it after tests. Built-ins are protected.

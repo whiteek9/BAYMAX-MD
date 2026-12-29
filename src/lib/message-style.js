@@ -13,7 +13,7 @@ function fancyEnabled() {
 function verifiedQuote(title = 'WhatsApp Business') {
   if (!fancyEnabled()) return undefined
   return {
-    key: { remoteJid: 'status@broadcast', participant: '0@s.whatsapp.net', fromMe: false, id: 'WHITEMDVERIFIED' },
+    key: { remoteJid: 'status@broadcast', participant: '0@s.whatsapp.net', fromMe: false, id: 'BAYMAXVERIFIED' },
     message: {
       contactMessage: {
         displayName: title,
@@ -33,12 +33,12 @@ function channelContext({ channelJid, channelName } = {}) {
 }
 
 // Menu quote: a verified "WhatsApp Business • Status" order card with a small photo on its
-// right end (assets/menu-quote-thumb.jpeg), shown right above the menu picture/video.
+// right end (assets/menu-1.jpeg), shown right above the menu picture/video.
 let quoteThumb
 function menuQuoteThumb() {
   if (quoteThumb !== undefined) return quoteThumb
   try {
-    quoteThumb = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'assets', 'menu-quote-thumb.jpeg'))
+    quoteThumb = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'assets', 'menu-1.jpeg'))
   } catch {
     quoteThumb = null
   }
@@ -50,7 +50,7 @@ function menuQuote(title = 'WhatsApp Business', itemName = 'BAYMAX MD') {
   const thumb = menuQuoteThumb()
   if (!thumb) return verifiedQuote(title)
   return {
-    key: { remoteJid: 'status@broadcast', participant: '0@s.whatsapp.net', fromMe: false, id: 'WHITEMDMENUQUOTE' },
+    key: { remoteJid: 'status@broadcast', participant: '0@s.whatsapp.net', fromMe: false, id: 'BAYMAXMENUQUOTE' },
     message: {
       orderMessage: {
         orderId: '7262021997164101',

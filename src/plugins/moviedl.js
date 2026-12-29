@@ -55,7 +55,7 @@ module.exports = {
           await socket.sendMessage(jid, { text: `*${movie.title}* · ${torrent.quality}\n\n${torrent.magnet}` }, { quoted: message })
           return
         }
-        const response = await request(torrent.url, { headers: { 'user-agent': 'White-MD' } }, { retries: 1, timeoutMs: 30000, label: 'Torrent file', resource: 'YTS' })
+        const response = await request(torrent.url, { headers: { 'user-agent': 'BAYMAX-MD' } }, { retries: 1, timeoutMs: 30000, label: 'Torrent file', resource: 'YTS' })
         if (!response.ok) throw new Error(`The torrent host returned HTTP ${response.status}`)
         const file = Buffer.from(await response.arrayBuffer())
         await socket.sendMessage(jid, {

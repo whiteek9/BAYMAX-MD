@@ -50,8 +50,8 @@ async function askTelegramSetup({ env = process.env, input = process.stdin, outp
     fs.writeFileSync(file + '.tmp', JSON.stringify({ TELEGRAM_BOT_TOKEN: env.TELEGRAM_BOT_TOKEN, TELEGRAM_ADMIN_IDS: env.TELEGRAM_ADMIN_IDS }), { mode: 0o600 })
     fs.chmodSync(file + '.tmp', 0o600)
     fs.renameSync(file + '.tmp', file)
-    output.write('[WHITEMD BETA] Setup saved privately in the data folder; future restarts reuse it.\n')
-  } catch { output.write('[WHITEMD BETA] Could not save setup. Set the same values in Pterodactyl Startup to keep them after restart.\n') }
+    output.write('[BAYMAX MD] Setup saved privately in the data folder; future restarts reuse it.\n')
+  } catch { output.write('[BAYMAX MD] Could not save setup. Set the same values in Pterodactyl Startup to keep them after restart.\n') }
   output.write(configuredBanner(env))
 }
 module.exports = { tokenOk, idsOk, loadSetup, askTelegramSetup }

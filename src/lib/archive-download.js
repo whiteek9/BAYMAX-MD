@@ -6,7 +6,7 @@ const { pipeline } = require('node:stream/promises')
 const { json, request } = require('./http')
 
 const BASE = 'https://archive.org'
-const USER_AGENT = 'White-MD (archive movie downloader)'
+const USER_AGENT = 'BAYMAX-MD (archive movie downloader)'
 
 function cleanTitle(title) {
   return String(title || '').replace(/["\\]/g, ' ').trim()

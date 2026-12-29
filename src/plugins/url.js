@@ -49,7 +49,7 @@ function mediaInfo(message) {
 async function postForm(endpoint, form, label, headers = {}) {
   return request(endpoint, {
     method: 'POST',
-    headers: { 'user-agent': 'Mozilla/5.0 White-MD', ...headers },
+    headers: { 'user-agent': 'Mozilla/5.0 BAYMAX-MD', ...headers },
     body: form
   }, { retries: 0, timeoutMs: 45000, label, resource: endpoint })
 }

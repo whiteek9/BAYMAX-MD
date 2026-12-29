@@ -10,7 +10,7 @@ module.exports = {
     try {
       const url = new URL('https://en.wikipedia.org/w/api.php')
       url.search = new URLSearchParams({ action: 'query', prop: 'extracts', exintro: '1', explaintext: '1', redirects: '1', format: 'json', formatversion: '2', titles: query })
-      const data = await json(url.toString(), { headers: { 'User-Agent': 'White-MD/1.0' } }, { label: 'Wikipedia', resource: 'Wikipedia lookup' })
+      const data = await json(url.toString(), { headers: { 'User-Agent': 'BAYMAX-MD/1.0' } }, { label: 'Wikipedia', resource: 'Wikipedia lookup' })
       const page = data?.query?.pages?.[0]
       const extract = String(page?.extract || '').replace(/\s+/g, ' ').trim()
       if (!extract || page?.missing) return socket.sendMessage(jid, { text: `No Wikipedia result found for: ${query}` }, { quoted: message })

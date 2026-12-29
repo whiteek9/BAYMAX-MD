@@ -33,7 +33,7 @@ function magnet(hash, title) {
 async function searchYts(query, { quality, limit = 5 } = {}) {
   const params = new URLSearchParams({ query_term: query, sort_by: 'seeds', limit: String(limit) })
   if (quality) params.set('quality', quality)
-  const data = await json(`${YTS_BASE}list_movies.json?${params}`, { headers: { 'user-agent': 'White-MD' } }, { label: 'Movie search', resource: 'YTS', retries: 1 })
+  const data = await json(`${YTS_BASE}list_movies.json?${params}`, { headers: { 'user-agent': 'BAYMAX-MD' } }, { label: 'Movie search', resource: 'YTS', retries: 1 })
   return (data?.data?.movies || []).map((movie) => ({
     id: movie.id,
     title: movie.title_long || movie.title,
@@ -63,7 +63,7 @@ async function searchArchive(query, { limit = 8 } = {}) {
   const q = `${ARCHIVE_FEATURE_FILMS}${clean ? ` AND title:(${clean})` : ''}`
   const params = new URLSearchParams({ q, rows: String(limit), output: 'json', 'sort[]': 'downloads desc' })
   for (const field of ['identifier', 'title', 'year', 'downloads']) params.append('fl[]', field)
-  const data = await json(`${ARCHIVE_SEARCH}?${params}`, { headers: { 'user-agent': 'White-MD' } }, { label: 'Archive search', resource: 'archive.org', retries: 1 })
+  const data = await json(`${ARCHIVE_SEARCH}?${params}`, { headers: { 'user-agent': 'BAYMAX-MD' } }, { label: 'Archive search', resource: 'archive.org', retries: 1 })
   return (data?.response?.docs || []).map((doc) => ({
     identifier: doc.identifier,
     title: doc.title,
@@ -91,7 +91,7 @@ function isReusableArchiveLicense(licenseUrl) {
 
 /** Find an MP4 file for an archive.org item, optionally enforcing rights and resolution. */
 async function archiveFile(identifier, { freeOnly = false, minWidth = 0, minHeight = 0 } = {}) {
-  const data = await json(`https://archive.org/metadata/${encodeURIComponent(identifier)}`, { headers: { 'user-agent': 'White-MD' } }, { label: 'Archive item', resource: 'archive.org', retries: 1 })
+  const data = await json(`https://archive.org/metadata/${encodeURIComponent(identifier)}`, { headers: { 'user-agent': 'BAYMAX-MD' } }, { label: 'Archive item', resource: 'archive.org', retries: 1 })
   const licenseUrl = archiveLicenseUrl(data?.metadata)
   if (freeOnly && !isReusableArchiveLicense(licenseUrl)) return null
   const files = (data?.files || [])
@@ -128,7 +128,7 @@ async function searchFree1080pArchive(query, { limit = 5 } = {}) {
     'sort[]': 'downloads desc'
   })
   for (const field of ['identifier', 'title', 'year', 'licenseurl']) params.append('fl[]', field)
-  const data = await json(`${ARCHIVE_SEARCH}?${params}`, { headers: { 'user-agent': 'White-MD' } }, { label: 'Free movie search', resource: 'archive.org', retries: 1 })
+  const data = await json(`${ARCHIVE_SEARCH}?${params}`, { headers: { 'user-agent': 'BAYMAX-MD' } }, { label: 'Free movie search', resource: 'archive.org', retries: 1 })
   const results = []
   for (const item of data?.response?.docs || []) {
     const licenseUrl = archiveLicenseUrl(item)
@@ -169,7 +169,7 @@ async function searchFree1080pCommons(query, { limit = 5 } = {}) {
     formatversion: '2'
   })
   const data = await json(`${COMMONS_API}?${params}`, {
-    headers: { 'user-agent': 'White-MD (downloadmovie; public-domain media)' }
+    headers: { 'user-agent': 'BAYMAX-MD (downloadmovie; public-domain media)' }
   }, { label: 'Commons movie search', resource: 'Wikimedia Commons', retries: 1 })
 
   const results = []

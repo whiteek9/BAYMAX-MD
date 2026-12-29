@@ -105,7 +105,7 @@ async function askXai(prompt) {
 async function askDavidCyrilOfficial(path, prompt, label) {
   const endpoint = new URL(`${(process.env.DAVID_CYRIL_API_URL || 'https://apis.davidcyril.name.ng').replace(/\/$/, '')}${path}`)
   endpoint.searchParams.set('prompt', prompt)
-  const headers = { accept: 'application/json', 'user-agent': 'White-MD/1.0' }
+  const headers = { accept: 'application/json', 'user-agent': 'BAYMAX-MD/1.0' }
   if (process.env.DAVID_CYRIL_API_KEY) headers['x-api-key'] = process.env.DAVID_CYRIL_API_KEY
   const response = await request(endpoint, { headers }, { retries: 1, timeoutMs: DEFAULT_TIMEOUT_MS, label })
   if (!response.ok) throw new Error(`${label} returned HTTP ${response.status}`)

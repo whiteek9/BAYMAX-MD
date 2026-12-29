@@ -81,7 +81,7 @@ function wait(ms) {
 }
 
 function tmpFile(ext) {
-  return path.join(os.tmpdir(), `whitemd-tts-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`)
+  return path.join(os.tmpdir(), `baymax-tts-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`)
 }
 
 function cleanText(text) {

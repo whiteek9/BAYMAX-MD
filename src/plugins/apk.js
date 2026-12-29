@@ -17,7 +17,7 @@ function safeName(value) {
 
 async function searchApps(query) {
   const url = `${SEARCH_URL}?${new URLSearchParams({ query, limit: '5' })}`
-  const data = await json(url, { headers: { 'user-agent': 'White-MD' } }, { label: 'APK search', resource: 'Aptoide', retries: 1 })
+  const data = await json(url, { headers: { 'user-agent': 'BAYMAX-MD' } }, { label: 'APK search', resource: 'Aptoide', retries: 1 })
   const wanted = query.toLowerCase()
   return (data?.datalist?.list || [])
     .filter((app) => app?.file?.path && !/^899\.|9999/.test(String(app.file.vername || '')))

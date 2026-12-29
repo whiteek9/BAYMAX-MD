@@ -27,7 +27,7 @@ async function pngToSticker(png) {
   const { execFile } = require('node:child_process')
   let ffmpeg = 'ffmpeg'
   try { ffmpeg = require('ffmpeg-static') || ffmpeg } catch {}
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whitemd-mix-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-mix-'))
   try {
     const inFile = path.join(dir, 'mix.png')
     const outFile = path.join(dir, 'mix.webp')

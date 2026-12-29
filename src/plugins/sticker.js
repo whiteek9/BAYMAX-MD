@@ -46,7 +46,7 @@ module.exports = {
       return
     }
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whitemd-sticker-'))
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-sticker-'))
     const inFile = path.join(tmpDir, target.type === 'video' ? 'input.mp4' : 'input.jpg')
     const outFile = path.join(tmpDir, 'output.webp')
 

@@ -10,7 +10,7 @@ function apiUrl(path, params = {}) {
 }
 
 async function getJson(path, params = {}, label = 'DavidCyril API') {
-  const headers = { Accept: 'application/json', 'User-Agent': 'White-MD/1.0' }
+  const headers = { Accept: 'application/json', 'User-Agent': 'BAYMAX-MD/1.0' }
   if (API_KEY) headers['X-API-Key'] = API_KEY
   const endpoint = apiUrl(path, params)
   const response = await request(endpoint, { headers }, {

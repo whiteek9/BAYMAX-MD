@@ -1171,7 +1171,7 @@ async function sendStartupNotice() {
       const imageUrl = startupImageUrl()
       if (imageUrl) image = await fetchValidatedImage(imageUrl).catch(() => null)
       if (!image) {
-        for (const name of ['startup.jpeg', 'menu-fallback.jpeg']) {
+        for (const name of ['startup.jpeg', 'menu-1.jpeg']) {
           const local = path.join(__dirname, '..', 'assets', name)
           if (fs.existsSync(local)) {
             const buffer = readMenuImage(local)
@@ -1280,7 +1280,7 @@ async function menuMediaFor(menuConfig) {
     const isVideo = /\.(mp4|webm|mov|mkv)(?:[?#].*)?$/i.test(selected.url)
     return isVideo ? { video: { url: selected.url } } : { image: { url: selected.url } }
   }
-  const localMenu = path.join(__dirname, '..', 'assets', 'menu-local.jpeg')
+  const localMenu = path.join(__dirname, '..', 'assets', 'menu-1.jpeg')
   if (fs.existsSync(localMenu)) return { image: readMenuImage(localMenu) }
   const profileJid = (socket.user?.id || botJid).replace(/:\d+(?=@)/, '')
   if (profileJid) {
@@ -1378,7 +1378,7 @@ function menuContext() {
 
 // The picture used on top of button menus: configured link first, then the built-in picture.
 async function menuHeaderImage(menuConfig) {
-  // The bot's own picture in assets/menu-local.jpeg is used first: no internet lookup needed.
+  // The bot's own picture in assets/menu-1.jpeg is used first: no internet lookup needed.
   const customMenu = dataPath('menu-custom.jpeg')
   if (fs.existsSync(customMenu)) {
     const custom = readMenuImage(customMenu)
@@ -1391,7 +1391,7 @@ async function menuHeaderImage(menuConfig) {
   } catch (error) {
     logger.debug({ err: error }, 'Menu picture link failed; using the built-in picture')
   }
-  return readMenuImage(path.join(__dirname, '..', 'assets', 'menu-fallback.jpeg'))
+  return readMenuImage(path.join(__dirname, '..', 'assets', 'menu-1.jpeg'))
 }
 
 // Buttons style: one card with the picture, bot details and buttons, like a native app.
@@ -1520,7 +1520,7 @@ async function sendMenu(jid, requester, { forceText = false } = {}) {
   } catch (error) {
     logger.warn({ err: error }, 'Menu media link failed; using the built-in menu picture')
     try {
-      const fallback = readMenuImage(path.join(__dirname, '..', 'assets', 'menu-fallback.jpeg'))
+      const fallback = readMenuImage(path.join(__dirname, '..', 'assets', 'menu-1.jpeg'))
       await socket.sendMessage(jid, { image: fallback, caption: text, contextInfo: ctx }, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
     } catch (fallbackError) {
       logger.warn({ err: fallbackError }, 'Built-in menu picture failed; sending the menu as text')
@@ -2553,7 +2553,7 @@ async function chooseStartupLoginMethod() {
     console.log(`${neon}║${reset}  ${neon}2.${reset} PHONE NUMBER                          ${neon}║${reset}`)
     console.log(`${neon}╚════════════════════════════════════════════╝${reset}`)
     while (true) {
-      const choice = await askPanel(`${neon}WHITEMD BETA › ${reset}`)
+      const choice = await askPanel(`${neon}BAYMAX MD › ${reset}`)
       if (choice === '1') {
         selectedLoginMethod = 'qr'
         break

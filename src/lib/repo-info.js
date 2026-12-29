@@ -112,7 +112,7 @@ function createRepoService(options = {}) {
   async function fetchRepo(target) {
     const headers = {
       accept: 'application/vnd.github+json',
-      'user-agent': 'White-MD',
+      'user-agent': 'BAYMAX-MD',
       'x-github-api-version': '2022-11-28'
     }
     if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`
