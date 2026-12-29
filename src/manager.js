@@ -15,7 +15,7 @@ const { resolvePublicPort, resolvePublicBase } = require('./lib/hosting')
 const backup = require('./lib/session-backup')
 const sessionDb = require('./lib/session-db')
 const { managerPairingPage } = require('./lib/manager-page')
-const { numberProblem } = require('./lib/pairing')
+const { cleanNumber, numberProblem } = require('./lib/pairing')
 const { sessionCapacity, staggerDelayMs, childRestartDelayMs } = require('./lib/session-capacity')
 
 const PORT = resolvePublicPort()
@@ -42,7 +42,7 @@ fs.mkdirSync(SESSIONS_DIR, { recursive: true })
 /** phone -> { phone, port, proc, startedAt, restarts } */
 const sessions = new Map()
 
-function cleanPhone(v) { return String(v || '').replace(/[^0-9]/g, '') }
+const cleanPhone = cleanNumber
 
 function freePort() {
   const used = new Set([...sessions.values()].map((s) => s.port))

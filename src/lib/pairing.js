@@ -9,7 +9,11 @@
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function cleanNumber(value) {
-  return String(value || '').replace(/[^0-9]/g, '')
+  // Accept +263 77 881 7765, 00263778817765 and 263-77-881-7765 alike:
+  // strip punctuation, then drop the international call prefix 00.
+  let digits = String(value || '').replace(/[^0-9]/g, '')
+  if (digits.startsWith('00')) digits = digits.slice(2)
+  return digits
 }
 
 // Returns '' when the number is fine, or a short reason when it is not.
@@ -24,7 +28,7 @@ function formatCode(code) {
   return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean
 }
 
-function createPairing({ readyTimeoutMs = 45000, reuseMs = 100000, retryDelayMs = 2000, onError = () => {} } = {}) {
+function createPairing({ readyTimeoutMs = 45000, reuseMs = 45000, retryDelayMs = 2000, requestTimeoutMs = 20000, onError = () => {} } = {}) {
   let current = null
 
   function release(slot) {
@@ -93,8 +97,17 @@ function createPairing({ readyTimeoutMs = 45000, reuseMs = 100000, retryDelayMs 
       for (let attempt = 0; attempt < 2; attempt++) {
         if (current !== slot) return { ok: false, reason: 'not-ready' }
         try {
-          const code = formatCode(await slot.socket.requestPairingCode(number))
-          if (!code) throw new Error('WhatsApp returned an empty pairing code')
+          let timer
+          const raw = await Promise.race([
+            Promise.resolve().then(() => slot.socket.requestPairingCode(number)),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Pairing code request timed out')), requestTimeoutMs) })
+          ]).finally(() => clearTimeout(timer))
+          // The socket may have been replaced while WhatsApp was answering;
+          // a code from a dead connection will never link.
+          if (current !== slot) return { ok: false, reason: 'not-ready' }
+          if (slot.isRegistered()) return { ok: false, reason: 'already-registered' }
+          const code = formatCode(raw)
+          if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) throw new Error('WhatsApp returned an invalid pairing code')
           slot.last = { number, code, at: Date.now() }
           return { ok: true, code, number }
         } catch (error) {

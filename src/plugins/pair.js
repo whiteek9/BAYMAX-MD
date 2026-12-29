@@ -1,4 +1,5 @@
 const { isOwnerNumber } = require('../lib/owner')
+const { cleanNumber, numberProblem } = require('../lib/pairing')
 'use strict'
 
 module.exports = {
@@ -16,10 +17,10 @@ module.exports = {
       return
     }
 
-    const number = String(args?.[0] || '').replace(/[^0-9]/g, '')
-    if (number.length < 7 || number.length > 15) {
+    const number = cleanNumber((args || []).join(' '))
+    if (numberProblem(number)) {
       await socket.sendMessage(jid, {
-        text: `Usage: ${prefix}pair 254700000000\nUse the full international number without +, spaces, or dashes.`
+        text: `Usage: ${prefix}pair 254700000000\nUse the full international number, e.g. +263 77 881 7765.`
       }, { quoted: message })
       return
     }
@@ -45,7 +46,7 @@ module.exports = {
         ? 'A pairing-code request is already in progress. Wait for that code before trying again.'
         : result?.reason === 'request-failed'
           ? 'WhatsApp could not create a pairing code right now. Try again in a few seconds.'
-          : 'The pairing number is invalid. Use the full international number without +, spaces, or dashes.'
+          : 'The pairing number is invalid. Use the full international number, e.g. +263 77 881 7765.'
     await socket.sendMessage(jid, { text }, { quoted: message })
   }
 }

@@ -15,7 +15,7 @@ const express = require('express')
 const tg = require('./lib/telegram-api')
 const { pack, unpack } = require('./lib/session-backup')
 const { decodeSessions, encodeSessions } = require('./lib/telegram-session-archive')
-const { numberProblem } = require('./lib/pairing')
+const { cleanNumber, numberProblem } = require('./lib/pairing')
 const { resolvePublicPort } = require('./lib/hosting')
 const { sessionCapacity, staggerDelayMs, childRestartDelayMs } = require('./lib/session-capacity')
 const appearance = require('./lib/telegram-appearance')
@@ -54,7 +54,7 @@ const isMainAdmin = (id) => ADMIN_IDS.includes(String(id))
 const isAdmin = (id) => isMainAdmin(id) || (db.admins || []).includes(String(id))
 const allAdmins = () => [...new Set([...ADMIN_IDS, ...(db.admins || [])])]
 const PROFILE_PHOTO = appearance.profilePhotoPath()
-const cleanPhone = (v) => String(v || '').replace(/[^0-9]/g, '')
+const cleanPhone = cleanNumber // +263…, 00263… and spaced numbers all normalise the same
 const esc = tg.escapeHtml
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -300,77 +300,121 @@ async function notifyAdmins(text) { for (const id of allAdmins()) await send(id,
 const userLabel = (id) => { const u = db.users[id]; return u ? `${esc(u.name || '')}${u.username ? ' @' + esc(u.username) : ''} (<code>${id}</code>)` : `<code>${id}</code>` }
 const userSessions = (id) => Object.entries(db.sessions).filter(([, r]) => String(r.owner) === String(id)).map(([p]) => p)
 
-const pairingNow = new Set()
+const pairingNow = new Set() // phones with a code being generated right now
+const pendingPairings = new Map() // phone -> pairedAt token, code sent, waiting for link
+const cancelledPairings = new Set() // phones deleted mid-pairing; do not resurrect them
 
 async function handlePair(msg, phoneArg) {
   const from = msg.from, chat = msg.chat.id, uid = String(from.id)
   const phone = cleanPhone(phoneArg)
-  if (!phone) return send(chat, 'Send your WhatsApp number with country code, digits only.\nExample: <code>/pair 254712345678</code>')
-  if (numberProblem(phone)) return send(chat, '❌ Enter the full number starting with the country code (not 0), digits only.\nExample: <code>/pair 254712345678</code>')
+  if (!phone) return send(chat, '🩺 Send your WhatsApp number with country code.\nExample: <code>/pair 263778817765</code>')
+  if (numberProblem(phone)) return send(chat, '❌ That number does not look complete. Start with the country code (not 0).\nExample: <code>/pair 263778817765</code>\nTip: +263 77 881 7765 also works.')
   if (!isAdmin(uid)) {
     if (db.settings.maintenance || !db.settings.pairingOpen) return send(chat, '🔧 Pairing is closed right now. Try again later.')
     if (db.restrictedPhones.includes(phone)) return send(chat, '⛔ This number is restricted by the admin.')
     const mine = userSessions(uid).filter((p) => p !== phone)
-    if (mine.length >= db.settings.maxPerUser) return send(chat, `You already have ${mine.length} paired number(s) (limit ${db.settings.maxPerUser}). Remove one with /delpair first.`)
+    // Count pairings still in flight too, so parallel /pair calls cannot
+    // slip past the per-member limit before any session record exists.
+    const inFlightMine = [...pendingPairings.keys()].filter((p) => p !== phone && String(db.sessions[p]?.owner) === uid)
+    if (mine.length + inFlightMine.length >= db.settings.maxPerUser && !db.sessions[phone]) return send(chat, `You already have ${mine.length} paired number(s) (limit ${db.settings.maxPerUser}). Remove one with /delpair first.`)
     const rec = db.sessions[phone]
     if (rec && String(rec.owner) !== uid) return send(chat, '❌ This number is already paired by someone else.')
   }
-  if (pairingNow.has(phone)) return send(chat, '⏳ A code for this number is already being made. Wait a moment.')
-  if (pairingNow.size >= MAX_CONCURRENT_PAIRINGS) return send(chat, '⏳ Many people are pairing right now. Wait a minute and try again.')
+  if (pairingNow.has(phone) || pendingPairings.has(phone)) return send(chat, '⏳ A code for this number is already active. Enter it in WhatsApp, or wait for it to expire (about 2 minutes) and send /pair again.')
+  if (pairingNow.size + pendingPairings.size >= MAX_CONCURRENT_PAIRINGS) return send(chat, '⏳ Many people are pairing right now. Wait a minute and try again.')
   if (!db.sessions[phone] && Object.keys(db.sessions).length >= MAX_SESSIONS) return send(chat, `❌ The server is full (${MAX_SESSIONS} bots, its memory limit). Try later or ask the admin to upgrade RAM / raise MAX_SESSIONS.`)
 
+  // Never destroy a working bot by re-pairing it: if this number is already
+  // live, say so instead of wiping its login to make a new code.
+  const running = procs.get(phone)
+  if (running && db.sessions[phone] && !db.sessions[phone].pending) {
+    const st = await childStatus(running)
+    if (st.connected) return send(chat, `✅ <code>+${phone}</code> is already live. Send <code>${esc(st.prefix || '.')}menu</code> in WhatsApp.\nTo link it again from scratch, remove it first with /delpair ${phone}.`)
+  }
+
   pairingNow.add(phone)
+  cancelledPairings.delete(phone)
+  const hadRecord = Boolean(db.sessions[phone])
   const wait = await send(chat, `⏳ Getting a pairing code for <code>+${phone}</code>…`)
+  const fail = async (text) => {
+    await stopSession(phone)
+    // A failed first pairing must not leave a ghost session eating the
+    // member's slot; a failed re-pair keeps the record so they can retry.
+    if (!hadRecord && db.sessions[phone]?.pending) { delete db.sessions[phone]; saveIndexSoon() }
+    if (wait) await tg.call('deleteMessage', { chat_id: chat, message_id: wait.message_id }).catch(() => {})
+    return send(chat, text)
+  }
   try {
     if (procs.has(phone)) { await stopSession(phone); await sleep(4000) }
     const s = startSession(phone)
-    if (!(await waitForChild(s))) { await stopSession(phone); return send(chat, '❌ The bot did not start in time. Try again.') }
+    if (!(await waitForChild(s))) return fail('❌ The bot did not start in time. Wait a moment and send /pair again.')
     let code = null, error = null
-    for (let i = 0; i < 30 && !code; i++) {
+    const deadline = Date.now() + 90000
+    while (!code && Date.now() < deadline) {
       try {
         const r = await childJson(s, '/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone }) })
         if (r.body?.ok) code = r.body.code
-        else if (r.body?.reason !== 'not-ready' && r.body?.reason !== 'busy') { error = r.body?.error || 'Pairing failed.'; break }
+        else if (r.body?.reason === 'already-registered') { error = 'This number is already linked and live. Send .menu in WhatsApp, or /delpair first to link again.'; break }
+        else if (r.body?.reason === 'invalid-number') { error = 'WhatsApp rejected that number. Check the country code and try again.'; break }
+        else if (r.body?.reason === 'request-failed') { error = 'WhatsApp would not issue a code (it limits new links when asked too often). Wait 5–10 minutes, make sure WhatsApp is updated and online, then /pair again.'; break }
+        else if (r.body?.reason !== 'not-ready' && r.body?.reason !== 'busy') { error = r.body?.error || 'Pairing failed. Try again.'; break }
       } catch {}
       if (!code) await sleep(2500)
     }
-    if (!code) { await stopSession(phone); return send(chat, `❌ ${esc(error || 'WhatsApp did not return a code. Try again.')}`) }
+    if (cancelledPairings.has(phone)) { await stopSession(phone); return }
+    if (!code) return fail(`❌ ${esc(error || 'WhatsApp did not return a code in time. Check the number is on WhatsApp, then send /pair again.')}`)
     if (wait) await tg.call('deleteMessage', { chat_id: chat, message_id: wait.message_id }).catch(() => {})
     await send(chat, [
       `🔑 Your pairing code for <code>+${phone}</code>:`, '', `<code>${esc(code)}</code>`, '',
       '1. Open WhatsApp → Settings → Linked devices', '2. Tap <b>Link a device</b> → <b>Link with phone number instead</b>',
-      '3. Enter the code above.', '', 'The code expires in about 2 minutes. I will tell you when the bot is live.'
+      '3. Enter the code above (with or without the dash).', '', '⏱ The code expires in about 2 minutes — enter it now. I will tell you when BAYMAX is live. 🩺'
     ].join('\n'))
-    db.sessions[phone] = { ...(db.sessions[phone] || {}), owner: db.sessions[phone]?.owner || uid, ownerName: from.first_name || '', pairedAt: Date.now(), pending: true }
-    void watchConnect(phone, chat, uid)
+    const pairedAt = Date.now()
+    db.sessions[phone] = { ...(db.sessions[phone] || {}), owner: db.sessions[phone]?.owner || uid, ownerName: from.first_name || '', pairedAt, pending: true }
+    pendingPairings.set(phone, pairedAt)
+    saveIndexSoon()
+    void watchConnect(phone, chat, uid, pairedAt)
+  } catch (error) {
+    console.error('[telegram] pair failed:', error.message)
+    return fail('❌ Something went wrong while pairing. Wait a moment and send /pair again.')
   } finally { pairingNow.delete(phone) }
 }
 
-async function watchConnect(phone, chat, uid) {
+async function watchConnect(phone, chat, uid, pairedAt) {
   const end = Date.now() + 4 * 60 * 1000
-  while (Date.now() < end) {
-    await sleep(4000)
-    const s = procs.get(phone)
-    if (!s) return
-    const st = await childStatus(s)
-    if (st.connected) {
-      s.everConnected = true
-      const rec = db.sessions[phone]
-      if (rec) { delete rec.pending; rec.owner = rec.owner || uid }
-      saveIndexSoon()
-      await send(chat, `✅ <b>${esc(BOT_NAME)}</b> is now live on <code>+${phone}</code>!\nSend <code>${esc(st.prefix || '.')}menu</code> in WhatsApp to see the commands.\nAdmins can save all sessions with the 💾 Backup now button.`)
-      if (!isAdmin(uid)) await notifyAdmins(`🆕 New pairing: <code>+${phone}</code> by ${userLabel(uid)}`)
-      return
+  try {
+    while (Date.now() < end) {
+      await sleep(4000)
+      if (cancelledPairings.has(phone) || pendingPairings.get(phone) !== pairedAt) return
+      const s = procs.get(phone)
+      if (!s) return
+      const st = await childStatus(s)
+      if (st.connected) {
+        s.everConnected = true
+        const rec = db.sessions[phone]
+        if (rec && rec.pairedAt === pairedAt) { delete rec.pending; rec.owner = rec.owner || uid }
+        saveIndexSoon()
+        await send(chat, `✅ <b>${esc(BOT_NAME)}</b> is now live on <code>+${phone}</code>! 🩺\nSend <code>${esc(st.prefix || '.')}menu</code> in WhatsApp to see the commands.\nYour WhatsApp DM also gets the “YOUR BAYMAX IS ALIVE” message with the Get Session button.`)
+        if (!isAdmin(uid)) await notifyAdmins(`🆕 New pairing: <code>+${phone}</code> by ${userLabel(uid)}`)
+        return
+      }
     }
-  }
-  if (db.sessions[phone]?.pending) {
-    delete db.sessions[phone]
-    await stopSession(phone)
-    await send(chat, `⌛ The code for <code>+${phone}</code> expired. Send /pair ${phone} to get a new one.`)
+    // Only expire the pairing this watcher belongs to — a newer /pair for
+    // the same number must not be deleted by an older watcher timing out.
+    if (db.sessions[phone]?.pending && db.sessions[phone]?.pairedAt === pairedAt) {
+      delete db.sessions[phone]
+      saveIndexSoon()
+      await stopSession(phone)
+      await send(chat, `⌛ The code for <code>+${phone}</code> expired before it was entered. Send /pair ${phone} for a fresh code, and enter it within 2 minutes.`)
+    }
+  } finally {
+    if (pendingPairings.get(phone) === pairedAt) pendingPairings.delete(phone)
   }
 }
 
 async function removeSession(phone, { by = null, reason = '' } = {}) {
+  cancelledPairings.add(phone)
+  pendingPairings.delete(phone)
   const rec = db.sessions[phone]
   await stopSession(phone)
   await forgetSession(phone)
@@ -646,7 +690,7 @@ async function poll() {
       for (const u of updates) {
         offset = u.update_id + 1
         const m = u.message
-        if (m?.text && !m.text.startsWith('/') && m.chat.type === 'private' && awaitingNumber.has(String(m.from.id)) && /^\+?[\d\s-]{7,20}$/.test(m.text.trim())) {
+        if (m?.text && !m.text.startsWith('/') && m.chat.type === 'private' && Date.now() - (awaitingNumber.get(String(m.from.id)) || 0) < 5 * 60 * 1000 && /^\+?[\d\s-]{7,20}$/.test(m.text.trim())) {
           awaitingNumber.delete(String(m.from.id))
           handlePair(m, m.text).catch((e) => console.error('[telegram] pair error:', e.message))
         } else if (m?.text && !m.text.startsWith('/') && m.chat.type === 'private') sendWelcome(m.chat.id, m.from, isAdmin(m.from.id)).catch(() => {})

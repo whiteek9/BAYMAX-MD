@@ -2,7 +2,8 @@
 
 const express = require('express')
 const { exportSessionBundle } = require('./storage')
-const { numberProblem } = require('./pairing')
+const crypto = require('node:crypto')
+const { cleanNumber, numberProblem } = require('./pairing')
 
 function installWebPairing(app, hooks) {
   const corsOrigin = process.env.CORS_ORIGIN || '*'
@@ -17,8 +18,9 @@ function installWebPairing(app, hooks) {
     next()
   })
 
-  function checkSecret(req, res) {
-    if (!pairSecret) return true
+  const isLoopback = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(String(req.socket?.remoteAddress || ''))
+  function secretOk(req) {
+    if (!pairSecret) return isLoopback(req)
     const supplied = String(
       req.headers['x-pair-secret'] ||
       (req.headers.authorization || '').replace(/^Bearer\s+/i, '') ||
@@ -26,15 +28,34 @@ function installWebPairing(app, hooks) {
       req.query?.secret ||
       ''
     ).trim()
-    if (supplied !== pairSecret) {
-      res.status(401).json({ ok: false, error: 'Invalid or missing WEB_PAIR_SECRET.' })
-      return false
-    }
-    return true
+    const a = Buffer.from(supplied), b = Buffer.from(pairSecret)
+    return a.length === b.length && crypto.timingSafeEqual(a, b)
+  }
+  function checkSecret(req, res) {
+    // With no WEB_PAIR_SECRET set, pairing/reset/SESSION_ID are loopback-only:
+    // a public pairing page must never hand out a QR, a code or the session
+    // to whoever finds the URL. The Telegram/web managers call from loopback.
+    if (secretOk(req)) return true
+    res.status(401).json({ ok: false, error: pairSecret ? 'Invalid or missing WEB_PAIR_SECRET.' : 'Set WEB_PAIR_SECRET to use web pairing from outside this server.' })
+    return false
+  }
+  // Slow down code guessing / pairing spam from the public internet.
+  const pairAttempts = new Map()
+  function pairRateLimited(req) {
+    if (isLoopback(req)) return false
+    const key = String(req.socket?.remoteAddress || 'unknown')
+    const now = Date.now()
+    const recent = (pairAttempts.get(key) || []).filter((at) => now - at < 10 * 60 * 1000)
+    recent.push(now)
+    pairAttempts.set(key, recent)
+    return recent.length > 10
   }
 
-  app.get('/api/status', (_req, res) => {
-    const state = hooks.getStatus()
+  app.get('/api/status', (req, res) => {
+    const state = { ...hooks.getStatus() }
+    // The QR string and phone number are link credentials: only reveal them
+    // to the secret holder (or the local manager), never to the public.
+    if (!secretOk(req)) { delete state.qr; delete state.phone }
     res.json({
       ok: true,
       ...state,
@@ -44,7 +65,8 @@ function installWebPairing(app, hooks) {
 
   app.post('/api/pair', async (req, res) => {
     if (!checkSecret(req, res)) return
-    const phone = String(req.body?.phone || req.body?.number || '').replace(/[^0-9]/g, '')
+    if (pairRateLimited(req)) return res.status(429).json({ ok: false, reason: 'rate-limited', error: 'Too many pairing attempts. Wait 10 minutes and try again.' })
+    const phone = cleanNumber(req.body?.phone || req.body?.number || '')
     if (numberProblem(phone)) {
       return res.status(400).json({
         ok: false,

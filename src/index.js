@@ -16,7 +16,7 @@ const { isSupportedImageBuffer, fetchValidatedImage } = require('./lib/menu-imag
 const { MENU_STYLES, MENU_STYLE_NAMES, resolveMenuStyle, menustyleDecision, collectMenuStats, statsHeader, iphoneMenu, referenceListMenu } = require('./lib/menu-presentation')
 const { SPINNER, loadingText } = require('./lib/loading')
 const { createTtlCache, createMessageStore, createThrottle, createGroupCache, createChatQueue, isRateLimitError, isDecryptFailure, withTimeout } = require('./lib/reliability')
-const { createPairing, isLinked, numberProblem } = require('./lib/pairing')
+const { cleanNumber, createPairing, isLinked, numberProblem } = require('./lib/pairing')
 const { createSingleFlight, disposeSocket } = require('./lib/connection-guard')
 const { senderIds, pnForJid, rememberPair, rememberParticipants, isLid } = require('./lib/group-admin')
 const { extractButtonId, sendButtons, withAutoButtons, unwrap: unwrapContent } = require('./lib/buttons')
@@ -2605,7 +2605,7 @@ panelInput.on('line', async (line) => {
   if (!typed) return
   // Accept "+254 712-345-678" style input too; anything that is not a phone number is ignored.
   if (!/^[+\d][\d\s().-]*$/.test(typed)) return
-  const number = typed.replace(/[^0-9]/g, '')
+  const number = cleanNumber(typed)
   if (numberProblem(number)) {
     console.log(`\x1b[93m[PAIRING]\x1b[0m ${PAIRING_MESSAGES['invalid-number']}`)
     return
