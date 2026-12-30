@@ -20,6 +20,8 @@ const { resolvePublicPort } = require('./lib/hosting')
 const { sessionCapacity, staggerDelayMs, childRestartDelayMs } = require('./lib/session-capacity')
 const appearance = require('./lib/telegram-appearance')
 const { createPollErrorLogger, pollBackoffMs, classifyTelegramError } = require('./lib/telegram-polling')
+const { installMemoryGuard } = require('./lib/memory-guard')
+installMemoryGuard({ label: 'telegram manager' })
 
 if (!tg.enabled()) {
   console.error('[telegram] TELEGRAM_BOT_TOKEN is missing or invalid. Get it from @BotFather and set it in the Startup tab / .env.')

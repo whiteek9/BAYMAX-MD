@@ -64,7 +64,7 @@ test('chat queue drops past the per-chat cap instead of growing forever', async 
 
 test('index wires single-flight connect, disposal, message clock and send timeout', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.js'), 'utf8')
-  assert.match(source, /createSingleFlight\(connectToWhatsAppOnce\)/)
+  assert.match(source, /createSingleFlight\(connectToWhatsAppOnce\b/)
   assert.match(source, /disposeSocket\(oldSocket\)/)
   assert.match(source, /MESSAGE_SILENCE_RECONNECT_MS/)
   assert.match(source, /reconnect-message-silence/)

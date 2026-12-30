@@ -17,6 +17,8 @@ const sessionDb = require('./lib/session-db')
 const { managerPairingPage } = require('./lib/manager-page')
 const { cleanNumber, numberProblem } = require('./lib/pairing')
 const { sessionCapacity, staggerDelayMs, childRestartDelayMs } = require('./lib/session-capacity')
+const { installMemoryGuard } = require('./lib/memory-guard')
+installMemoryGuard({ label: 'session manager' })
 
 const PORT = resolvePublicPort()
 const HOST = process.env.HOST || '0.0.0.0'

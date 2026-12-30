@@ -108,26 +108,39 @@ function createGroupCache({ ttlMs = 5 * 60000, max = 500, now = Date.now, timeou
  * Runs tasks for the same chat one after another and different chats side by side.
  * A task that is still running after `timeoutMs` no longer blocks its chat.
  */
-function createChatQueue({ timeoutMs = 90000, onTimeout = () => {}, onError = () => {}, maxPendingPerChat = 20, onDrop = () => {} } = {}) {
+function createChatQueue({ timeoutMs = 90000, onTimeout = () => {}, onError = () => {}, maxPendingPerChat = 20, maxTotalPending = 300, onDrop = () => {} } = {}) {
   const tails = new Map()
   const pending = new Map()
+  let totalPending = 0
+  let active = 0
+  let timedOutRunning = 0
   return {
     get size() { return tails.size },
+    get stats() { return { chats: tails.size, pending: totalPending, active, timedOutRunning } },
     run(key, task) {
       // A chat whose commands all hang must not grow an unbounded backlog:
       // past the cap, new work is dropped instead of queued forever.
       const count = pending.get(key) || 0
       if (maxPendingPerChat > 0 && count >= maxPendingPerChat) { onDrop(key); return Promise.resolve() }
+      // Hung handlers keep running after their chat is released; without a
+      // global cap they accumulate across chats until memory runs out.
+      if (maxTotalPending > 0 && totalPending >= maxTotalPending) { onDrop(key); return Promise.resolve() }
       pending.set(key, count + 1)
+      totalPending += 1
       const previous = tails.get(key) || Promise.resolve()
       const next = previous.then(() => new Promise((resolve) => {
-        const timer = setTimeout(() => { onTimeout(key); resolve() }, timeoutMs)
+        active += 1
+        let timedOut = false
+        const timer = setTimeout(() => { timedOut = true; timedOutRunning += 1; onTimeout(key); resolve() }, timeoutMs)
         timer.unref?.()
-        Promise.resolve().then(task).catch(onError).finally(() => { clearTimeout(timer); resolve() })
+        Promise.resolve().then(task).catch(onError).finally(() => {
+          clearTimeout(timer); active -= 1; if (timedOut) timedOutRunning -= 1; resolve()
+        })
       }))
       tails.set(key, next)
       next.then(() => {
         if (tails.get(key) === next) tails.delete(key)
+        totalPending = Math.max(0, totalPending - 1)
         const left = (pending.get(key) || 1) - 1
         if (left <= 0) pending.delete(key); else pending.set(key, left)
       })

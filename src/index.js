@@ -10,7 +10,7 @@ const { askChatGPT } = require('./lib/chatgpt')
 const { enforceAntiLinks } = require('./lib/anti-links')
 const { enforceBadWords } = require('./lib/bad-words')
 const { resolvePublicPort, resolvePublicBase } = require('./lib/hosting')
-const { reconnectDelay, watchdogAction, conflictDelay, silentDeathAction, decryptFailureAction, sendFailureAction } = require('./lib/stability')
+const { reconnectDelay, watchdogAction, conflictDelay, silentDeathAction, decryptFailureAction, sendFailureAction, memoryAction, hostSleepAction } = require('./lib/stability')
 const { sessionJitterMs } = require('./lib/session-capacity')
 const { isSupportedImageBuffer, fetchValidatedImage } = require('./lib/menu-image')
 const { MENU_STYLES, MENU_STYLE_NAMES, resolveMenuStyle, menustyleDecision, collectMenuStats, statsHeader, iphoneMenu, referenceListMenu } = require('./lib/menu-presentation')
@@ -196,6 +196,7 @@ const chatQueue = createChatQueue({
   onTimeout: (jid) => logger.warn({ jid }, 'A command is taking very long; newer messages in this chat are no longer waiting for it'),
   onError: (error) => logger.error({ err: error }, 'Message handler failed'),
   maxPendingPerChat: Number(process.env.CHAT_QUEUE_MAX_PENDING || 20),
+  maxTotalPending: Number(process.env.CHAT_QUEUE_MAX_TOTAL || 300),
   onDrop: (jid) => logger.warn({ jid }, 'Chat queue full; dropping message instead of queueing forever')
 })
 let quietUntil = 0
@@ -899,7 +900,9 @@ app.get('/health', (_req, res) => {
     lastRateLimitSecondsAgo: lastRateLimitAt ? Math.round((Date.now() - lastRateLimitAt) / 1000) : null,
     unreadableMessages: decryptFailures,
     loginConflicts: conflictCount,
-    chatsWaiting: chatQueue.size
+    chatsWaiting: chatQueue.size,
+    queue: chatQueue.stats,
+    memoryMb: Math.round(process.memoryUsage().rss / 1048576)
   })
 })
 
@@ -2085,8 +2088,32 @@ if (process.env.WHITE_MD_CHILD === '1') {
   }, 15000)
   orphanGuard.unref()
 }
+let lastWatchdogTickAt = Date.now()
+let memoryOverChecks = 0
 const stabilityWatchdog = setInterval(() => {
   if (shuttingDownBot) return
+  const tickGapMs = Date.now() - lastWatchdogTickAt
+  lastWatchdogTickAt = Date.now()
+  if (hostSleepAction({ tickGapMs, linked: sessionLinked }) === 'force-reconnect' && isReady) {
+    console.log(`[WATCHDOG] Host slept or froze for ${Math.round(tickGapMs / 1000)}s; the socket is treated as half-dead.`)
+    forceFreshConnection('Host woke from sleep/freeze; socket may be half-dead')
+    return
+  }
+  // Sustained memory growth: restart this session cleanly before the host
+  // OOM-kills the manager and every other session. Supervisor replaces us.
+  const rssMb = Math.round(process.memoryUsage().rss / 1048576)
+  const memoryLimitMb = Number(process.env.MEMORY_RESTART_MB ?? 1024)
+  memoryOverChecks = memoryLimitMb > 0 && rssMb >= memoryLimitMb ? memoryOverChecks + 1 : 0
+  const memAction = memoryAction({ rssMb, limitMb: memoryLimitMb, consecutiveOver: memoryOverChecks })
+  if (memAction === 'warn' && memoryOverChecks === 1) {
+    console.log(`[MEMORY] RSS ${rssMb}MB is over the ${memoryLimitMb}MB guard; restarting this session if it stays there.`)
+  }
+  if (memAction === 'restart-process') {
+    console.log(`[MEMORY] RSS stayed at ${rssMb}MB (limit ${memoryLimitMb}MB); restarting this session with its saved login before the host kills it.`)
+    void saveSessionToDb().finally(() => process.exit(1))
+    setTimeout(() => process.exit(1), 5000).unref()
+    return
+  }
   // Prune small per-chat state so weeks of uptime cannot grow it without bound.
   const nowMs = Date.now()
   for (const [jid, sentAt] of menuReplyChats) if (nowMs - sentAt > MENU_REPLY_WINDOW_MS) menuReplyChats.delete(jid)
@@ -2167,7 +2194,7 @@ if (HEARTBEAT_LOG_MS > 0) {
   const heartbeatLog = setInterval(() => {
     if (shuttingDownBot) return
     const ago = (at) => (at ? `${Math.round((Date.now() - at) / 1000)}s` : 'never')
-    console.log(`[HEARTBEAT] connected=${isReady} state=${connectionState} uptime=${formatUptime(process.uptime())} lastInbound=${ago(lastInboundAt)} ago lastMessage=${ago(lastMessageAt)} ago lastReply=${ago(lastReplyAt)} ago reconnects=${reconnectCount} queue=${chatQueue.size} decryptFailures=${decryptFailures} sendFailures=${consecutiveSendFailures} quietRemaining=${Math.max(0, Math.round((quietUntil - Date.now()) / 1000))}s mem=${Math.round(process.memoryUsage().rss / 1048576)}MB`)
+    console.log(`[HEARTBEAT] connected=${isReady} state=${connectionState} uptime=${formatUptime(process.uptime())} lastInbound=${ago(lastInboundAt)} ago lastMessage=${ago(lastMessageAt)} ago lastReply=${ago(lastReplyAt)} ago reconnects=${reconnectCount} queue=${chatQueue.size}/${chatQueue.stats.pending} hung=${chatQueue.stats.timedOutRunning} decryptFailures=${decryptFailures} sendFailures=${consecutiveSendFailures} quietRemaining=${Math.max(0, Math.round((quietUntil - Date.now()) / 1000))}s mem=${Math.round(process.memoryUsage().rss / 1048576)}MB`)
   }, HEARTBEAT_LOG_MS)
   heartbeatLog.unref()
 }
@@ -2243,7 +2270,14 @@ async function connectToWhatsAppOnce() {
 
   currentSocket.ev.on('creds.update', async () => {
     if (socket !== currentSocket) return
-    await saveCreds()
+    try {
+      await saveCreds()
+    } catch (error) {
+      // A failed creds write must not become an unhandled rejection that
+      // kills the process; the next creds.update retries the save.
+      logger.warn({ err: error }, 'Saving WhatsApp credentials failed; will retry on next update')
+      return
+    }
     scheduleDbSave()
     scheduleRemoteBackup(logger)
   })
@@ -2508,7 +2542,7 @@ async function connectToWhatsAppOnce() {
 
 // Single-flight: watchdog/close/recovery/reset racing each other share one
 // connection attempt instead of spawning duplicate sockets.
-const connectToWhatsApp = createSingleFlight(connectToWhatsAppOnce)
+const connectToWhatsApp = createSingleFlight(connectToWhatsAppOnce, { timeoutMs: Number(process.env.CONNECT_ATTEMPT_TIMEOUT_MS || 90000) })
 
 function isExpectedConnectionShutdown(error) {
   const statusCode = error?.output?.statusCode || error?.data?.statusCode

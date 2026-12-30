@@ -90,4 +90,26 @@ function sendFailureAction({ consecutiveFailures = 0, threshold = 5, sinceLastFo
   return 'force-reconnect'
 }
 
-module.exports = { reconnectDelay, watchdogAction, conflictDelay, silentDeathAction, decryptFailureAction, sendFailureAction, MAX_RECONNECT_DELAY_MS, CONFLICT_PAUSE_MS }
+/**
+ * Sustained high RSS means a leak (or a download that never freed): restarting
+ * this one session cleanly beats the host OOM-killing the manager and every
+ * other session with it. Brief spikes (media work) must not restart the bot,
+ * so the limit has to be exceeded on several checks in a row. 0 disables.
+ */
+function memoryAction({ rssMb = 0, limitMb = 1024, consecutiveOver = 0, checksNeeded = 12 } = {}) {
+  if (!limitMb || limitMb <= 0) return 'ok'
+  if (rssMb < limitMb) return 'ok'
+  return consecutiveOver >= checksNeeded ? 'restart-process' : 'warn'
+}
+
+/**
+ * Timers do not run while the host sleeps / the container is frozen. On wake
+ * the watchdog tick arrives minutes late and the socket is almost certainly
+ * half-dead, so reconnect immediately instead of trusting it.
+ */
+function hostSleepAction({ tickGapMs = 0, expectedMs = 15000, linked = false } = {}) {
+  if (!linked) return 'ok'
+  return tickGapMs > Math.max(expectedMs * 8, 120000) ? 'force-reconnect' : 'ok'
+}
+
+module.exports = { reconnectDelay, watchdogAction, conflictDelay, silentDeathAction, decryptFailureAction, sendFailureAction, memoryAction, hostSleepAction, MAX_RECONNECT_DELAY_MS, CONFLICT_PAUSE_MS }
