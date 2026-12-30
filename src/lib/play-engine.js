@@ -16,26 +16,7 @@ const logError = (scope, message) => console.error(`[${scope}]`, message);
 const XCASPER_YTM = 'https://ytm.xcasper.space';
 
 // {url} = encoded YouTube link. Add your own: MUSIC_APIS="https://host/api?url={url},..."
-const APIS = [
-  'https://eliteprotech-apis.zone.id/ytmp3?url={url}',
-  'https://eliteprotech-apis.zone.id/download/ytmp3?url={url}',
-  'https://api.vreden.my.id/api/v1/download/youtube/audio?url={url}&quality=128',
-  'https://api.vreden.my.id/api/ytmp3?url={url}',
-  'https://api.siputzx.my.id/api/dl/youtube/mp3?url={url}',
-  'https://api.siputzx.my.id/api/d/ytmp3?url={url}',
-  'https://api.ryzendesu.vip/api/downloader/ytmp3?url={url}',
-  'https://api.agatz.xyz/api/ytmp3?url={url}',
-  'https://api.dreaded.site/api/ytdl/audio?url={url}',
-  'https://api.paxsenix.biz.id/dl/ytmp3?url={url}',
-  'https://api.zenzxz.my.id/api/downloader/ytmp3?url={url}',
-  'https://api.akuari.my.id/downloader/youtube?link={url}',
-  'https://api.neosoft.best/api/downloader/youtube?url={url}&type=mp3',
-  'https://api.nekolabs.my.id/downloader/youtube/v1?url={url}&format=mp3',
-  'https://api.davidcyriltech.my.id/download/ytmp3?url={url}',
-  'https://apis.davidcyriltech.my.id/youtube/mp3?url={url}',
-  'https://widipe.com/download/ytdl?url={url}',
-  'https://ytdl.giftedtech.co.ke/api/audio.php?url={url}',
-];
+const APIS = []; // dead public APIs removed 2026-12-30; MUSIC_APIS env extras only
 const apiList = () => [
   ...String(process.env.MUSIC_APIS || settings.MUSIC_APIS || '').split(',').map((x) => x.trim()).filter(Boolean),
   ...APIS,
@@ -130,6 +111,33 @@ async function fromXcasperMusic(videoUrl, errors) {
     errors.push(`ytm.xcasper.space: ${e.message}`);
     return null;
   }
+}
+
+
+async function fromInvidious(videoUrl, errors) {
+  const id = videoIdFrom(videoUrl); if (!id) return null;
+  try {
+    const res = await axios.get(`https://yt.chocolatemoo53.com/latest_version?id=${id}&itag=140&local=true`, {timeout:30000,headers:HEADERS,responseType:'arraybuffer',maxContentLength:MAX,maxBodyLength:MAX});
+    const buf=Buffer.from(res.data), mime=sniffAudio(buf);
+    if (buf.length<100*1024||!mime) throw new Error('no valid audio');
+    return {buf,mime,title:'',source:'invidious'};
+  } catch(e){errors.push(`invidious: ${e.message}`);return null;}
+}
+let lastQuery='';
+async function fromSaavn(videoUrl, errors) {
+  if (!lastQuery) return null;
+  try {
+    const {data}=await axios.get(`https://saavnx.vercel.app/api/search/songs?query=${encodeURIComponent(lastQuery)}&page=0&limit=5`,{timeout:12000,headers:HEADERS});
+    const rows=data?.data?.results||[];
+    const q=lastQuery.toLowerCase();
+    const hit=rows.find(r=>{const name=String(r.name||'').toLowerCase();const dur=Number(r.duration||0);return dur>=60 && q.split(/\s+/).filter(w=>w.length>2).some(w=>name.includes(w));})||rows[0];
+    const urls=hit?.downloadUrl||[]; const pick=urls.find(u=>String(u.quality).includes('160'))||urls[urls.length-1];
+    if(!pick?.url) throw new Error('no match');
+    const res=await axios.get(pick.url,{timeout:30000,headers:HEADERS,responseType:'arraybuffer',maxContentLength:MAX,maxBodyLength:MAX});
+    const buf=Buffer.from(res.data),mime=sniffAudio(buf);
+    if(buf.length<100*1024||!mime) throw new Error('no valid audio');
+    return {buf,mime,title:hit.name||'',source:'saavn'};
+  } catch(e){errors.push(`saavn: ${e.message}`);return null;}
 }
 
 async function fetchOne(template, enc) {
@@ -228,7 +236,7 @@ async function downloadFullAudio(videoUrl) {
   if (id && playCache.has(id)) return playCache.get(id);
   if (videoUrl) {
     // Race every source in parallel: first valid full track wins (fastest).
-    const racers = [fromXcasperMusic, fromApis, fromYtdl, fromYtDlp].map((fn) => fn(videoUrl, errors).then((g) => { if (!g) throw new Error('empty'); return g; }));
+    const racers = [fromInvidious, fromSaavn, fromApis, fromYtDlp].map((fn) => fn(videoUrl, errors).then((g) => { if (!g) throw new Error('empty'); return g; }));
     try {
       const got = await Promise.any(racers);
       const out = await toMp3(got.buf, got.mime);
@@ -250,6 +258,8 @@ async function downloadWithPreviewFallback(videoUrl) {
 }
 
 async function resolveTrack(query) {
+  lastQuery = String(query||'');
+  try { const {data}=await axios.get(`https://yt.chocolatemoo53.com/api/v1/search?q=${encodeURIComponent(query)}&type=video`,{timeout:8000,headers:HEADERS}); const hit=(Array.isArray(data)?data:[]).find(x=>x.videoId); if(hit && !videoIdFrom(query)) return {url:`https://www.youtube.com/watch?v=${hit.videoId}`,title:hit.title||query,artist:hit.author||'',duration:hit.lengthSeconds?`${Math.floor(hit.lengthSeconds/60)}:${String(hit.lengthSeconds%60).padStart(2,'0')}`:'',views:fmtViews(hit.viewCount),thumb:`https://i.ytimg.com/vi/${hit.videoId}/hqdefault.jpg`}; } catch(e){ logError('Play',`invidious search: ${e.message}`); }
   const id = String(query).match(YT_ID_RE)?.[1];
   if (!id) {
     try {
