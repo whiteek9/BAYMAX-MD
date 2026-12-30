@@ -445,7 +445,9 @@ function setAntiViewOnce(enabled) {
 }
 
 function isAntiViewOnceEnabled() {
-  return loadSettings().autoViewOnce === true
+  const saved = loadSettings().autoViewOnce
+  if (typeof saved === 'boolean') return saved
+  return String(process.env.ANTI_VIEW_ONCE || 'true').toLowerCase() !== 'false'
 }
 
 function setAntiDelete(enabled) {
@@ -577,7 +579,7 @@ async function processProtectedMessage(message) {
 
 const viewOnceHandled = new Set()
 async function forwardViewOnceToOwner(message, jid) {
-  if (!message?.message || message.key?.fromMe || jid === 'status@broadcast') return
+  if (!message?.message || message.key?.fromMe) return
   if (!isAntiViewOnceEnabled() || !containsViewOnce(message.message)) return
   const viewOnce = require('./lib/view-once')
   const found = viewOnce.findViewOnce(message.message)
@@ -606,7 +608,7 @@ async function forwardViewOnceToOwner(message, jid) {
     const rawFrom = message.key.participant || jid
     const pn = message.key.participantPn || message.key.senderPn || (isLid(rawFrom) ? pnForJid(rawFrom) : '')
     const from = String(pn || rawFrom).split('@')[0].split(':')[0]
-    const where = jid.endsWith('@g.us') ? `\nGroup: ${jid}` : ''
+    const where = jid === 'status@broadcast' ? '\nChat: Status' : jid.endsWith('@g.us') ? `\nGroup: ${jid}` : `\nChat: ${jid}`
     const caption = `👁️ *View-once saved*\nFrom: +${from}${message.pushName ? ` (${message.pushName})` : ''}${where}`
     const payload = viewOnce.buildPayload(found, buffer, caption)
     const results = await Promise.allSettled(recipients.map(async (recipient) => {
@@ -1515,13 +1517,13 @@ async function sendMenu(jid, requester, { forceText = false } = {}) {
   const ctx = menuContext()
   try {
     const media = await menuMediaFor(menuConfig)
-    const content = media.video ? { video: media.video, caption: text, gifPlayback: false, contextInfo: ctx } : { image: media.image, caption: text, contextInfo: ctx }
+    const caption = text.length > 1000 ? text.slice(0, 990) + '…' : text; const content = media.video ? { video: media.video, caption, gifPlayback: false, contextInfo: ctx } : { image: media.image, caption, contextInfo: ctx }
     await socket.sendMessage(jid, content, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
   } catch (error) {
     logger.warn({ err: error }, 'Menu media link failed; using the built-in menu picture')
     try {
       const fallback = readMenuImage(path.join(__dirname, '..', 'assets', 'menu-1.jpeg'))
-      await socket.sendMessage(jid, { image: fallback, caption: text, contextInfo: ctx }, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
+      await socket.sendMessage(jid, { image: fallback, caption: text.slice(0,1000), contextInfo: ctx }, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
     } catch (fallbackError) {
       logger.warn({ err: fallbackError }, 'Built-in menu picture failed; sending the menu as text')
       await socket.sendMessage(jid, { text, contextInfo: ctx })
@@ -1675,7 +1677,7 @@ async function handleMessage(message) {
   // Replies go to the sender's phone-number JID when WhatsApp addressed the
   // DM by hidden LID and told us the number; sending to the raw LID (or a
   // fake PN built from LID digits) is why DM replies vanished.
-  const jid = isStatusMessage(message) ? rawJid : replyJidForMessage(message, pnForJid)
+  const jid = rawJid // Reply on same addressing WhatsApp used (LID DM replies to PN threw; error reply to raw LID arrived)
 
   if (isStatusMessage(message)) {
     if (message.key.fromMe || !isFreshStatus(message)) return
@@ -1739,14 +1741,14 @@ async function handleMessage(message) {
       .catch((error) => logger.debug({ err: error, jid }, 'Auto-enroll failed'))
       .finally(() => enrollInFlight.delete(jid))
   }
-  if (!message.key.fromMe && !isGroup(jid)) rememberDmContact(jid)
+  try { if (!message.key.fromMe && !isGroup(jid)) rememberDmContact(replyJidForMessage(message, pnForJid)) } catch (e) { logger.warn({err:e},'rememberDmContact failed') }
 
   learnSenderNumber(message)
   const senderForAccess = requesterJid(message, jid)
   let ownerOrSudo = isOwnerMessage(message, jid)
 
-  if (await enforceAntiLinks({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger })) return
-  if (await enforceBadWords({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger })) return
+  if (!ownerOrSudo && await enforceAntiLinks({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger }).catch((e)=>{logger.warn({err:e},'Anti-links failed');return false})) return
+  if (!ownerOrSudo && await enforceBadWords({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger }).catch((e)=>{logger.warn({err:e},'Bad-words failed');return false})) return
 
   // Enforce user ban & muted group before any bot interaction (owner/sudo exempt)
   if (!ownerOrSudo && (isUserBanned(senderForAccess) || senderIds(message).some((id) => isUserBanned(id)))) {
@@ -1837,7 +1839,7 @@ async function handleMessage(message) {
     const started = Date.now()
     const notice = await socket.sendMessage(jid, { text: `🪐 _${tiny('Scanning the server')}..._` }, { quoted: message })
     const latency = Date.now() - started
-    const card = await buildPlanetCard(latency, BOT_NAME, { users: plugins.size })
+    let card; try { card = await buildPlanetCard(latency, BOT_NAME, { users: plugins.size }) } catch (e) { card = { text: `🪐 Pong! ${latency} ms` } }
     const caption = `🪐 *${tiny('Live Server Monitor')}*\n⚡ ${latency} ms · ⏱️ ${formatUptime(process.uptime())}`
     if (card.image) await socket.sendMessage(jid, { image: card.image, caption, contextInfo: menuContext() }, { quoted: message })
     else await socket.sendMessage(jid, { text: card.text, contextInfo: menuContext() }, { quoted: message })
@@ -1852,7 +1854,7 @@ async function handleMessage(message) {
     const latency = Date.now() - started
     // Animated ping renders 12 frames + an ffmpeg video; that made .ping the
     // slowest command on the bot. Static card unless PING_ANIMATED=on.
-    const card = await buildPingCard(latency, BOT_NAME, { animated: String(process.env.PING_ANIMATED || '').toLowerCase() === 'on' })
+    let card; try { card = await buildPingCard(latency, BOT_NAME, { animated: String(process.env.PING_ANIMATED || '').toLowerCase() === 'on' }) } catch (e) { logger.warn({err:e},'Ping card failed'); card = { text: `🏓 Pong! ${latency} ms · Uptime ${formatUptime(process.uptime())}` } }
     if (spin) spin.stop()
     const extra = { contextInfo: menuContext() }
     const liveCaption = (i) => `${SPINNER[i % SPINNER.length]} *${BOT_NAME}* · LIVE\n⚡ ${latency} ms · ⏱️ ${formatUptime(process.uptime())}`
@@ -1938,7 +1940,8 @@ async function handleMessage(message) {
     }
     case 'menu':
     case 'help':
-      await withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid)))
+      try { await withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid))) }
+      catch (e) { logger.warn({err:e},'Menu failed; text fallback'); const mc=loadMenu(); const cats=Object.keys(mc.categories||{}); await sendButtons(socket,jid,{text:`🩺 *${BOT_NAME} MENU*\nOwner: Cyberdogg · Credits: Tylor White\n\n${cats.map((c,i)=>`${i+1}. ${categoryLabel(c)}`).join('\n')}\n\nReply a number or ${commandPrefix}allmenu`,buttons:[{id:`${commandPrefix}ping`,text:'🏓 Ping'},{id:`${commandPrefix}owner`,text:'👑 Owner'},{id:`${commandPrefix}allmenu`,text:'📜 All commands'}]}, {quoted:message}).catch(async()=>{ await socket.sendMessage(jid,{text:`🩺 *${BOT_NAME} MENU*\n${cats.map((c,i)=>`${i+1}. ${categoryLabel(c)}`).join('\n')}`},{quoted:message}) }); menuReplyChats.set(jid,Date.now()) }
       break
     case 'menutext':
     case 'allmenu':
@@ -2475,6 +2478,7 @@ async function connectToWhatsAppOnce() {
         if (isStatusMessage(message)) {
           // Statuses never wait in a queue behind (or ahead of) real chats.
           processProtectedMessage(message).catch((error) => logger.debug({ err: error }, 'Protected-message handler failed'))
+          forwardViewOnceToOwner(message, queueKey).catch(() => {})
           handleMessage(message).catch((error) => logger.debug({ err: error }, 'Status handler failed'))
           continue
         }
@@ -2489,7 +2493,7 @@ async function connectToWhatsAppOnce() {
           } catch (error) {
             // Never fail silently: a built-in command error used to leave the
             // user staring at a bot that looked switched off.
-            logger.error({ err: error, jid: queueKey }, 'Message handler failed')
+            logger.error({ err: error, jid: queueKey }, 'Message handler failed'); console.log(`[DM] handler failed chat=${queueKey}: ${error?.message || error}`)
             if (!isRateLimitError(error) && !backgroundQuiet()) {
               socket.sendMessage(queueKey, { text: '⚠️ Something went wrong handling that. Please try again in a moment.' }, { quoted: message }).catch(() => {})
             }

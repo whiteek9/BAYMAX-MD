@@ -25,8 +25,6 @@ const APIS = [
   'https://api.siputzx.my.id/api/d/ytmp3?url={url}',
   'https://api.ryzendesu.vip/api/downloader/ytmp3?url={url}',
   'https://api.agatz.xyz/api/ytmp3?url={url}',
-  'https://api.giftedtech.my.id/api/download/ytmp3?apikey=gifted&url={url}',
-  'https://api.giftedtech.co.ke/api/download/ytmp3?apikey=gifted&url={url}',
   'https://api.dreaded.site/api/ytdl/audio?url={url}',
   'https://api.paxsenix.biz.id/dl/ytmp3?url={url}',
   'https://api.zenzxz.my.id/api/downloader/ytmp3?url={url}',
@@ -35,8 +33,6 @@ const APIS = [
   'https://api.nekolabs.my.id/downloader/youtube/v1?url={url}&format=mp3',
   'https://api.davidcyriltech.my.id/download/ytmp3?url={url}',
   'https://apis.davidcyriltech.my.id/youtube/mp3?url={url}',
-  'https://api.princetechn.com/api/download/ytmp3?apikey=prince&url={url}',
-  'https://api.nexoracle.com/downloader/yt-audio?apikey=free_key@maher_apis&url={url}',
   'https://widipe.com/download/ytdl?url={url}',
   'https://ytdl.giftedtech.co.ke/api/audio.php?url={url}',
 ];
@@ -123,7 +119,7 @@ async function fromXcasperMusic(videoUrl, errors) {
   if (!id) return null;
   try {
     const res = await axios.get(`${XCASPER_YTM}/api/download/${encodeURIComponent(id)}`, {
-      responseType: 'arraybuffer', timeout: 120000, headers: HEADERS,
+      responseType: 'arraybuffer', timeout: 45000, headers: HEADERS,
       maxContentLength: MAX, maxBodyLength: MAX,
     });
     const buf = Buffer.from(res.data);
@@ -138,7 +134,7 @@ async function fromXcasperMusic(videoUrl, errors) {
 
 async function fetchOne(template, enc) {
   const first = await axios.get(template.replace('{url}', enc), {
-    timeout: 15000, headers: HEADERS, responseType: 'arraybuffer', maxContentLength: MAX, maxBodyLength: MAX,
+    timeout: 12000, headers: HEADERS, responseType: 'arraybuffer', maxContentLength: MAX, maxBodyLength: MAX,
   });
   let buf = Buffer.from(first.data);
   let title = '';
@@ -149,7 +145,7 @@ async function fetchOne(template, enc) {
     if (!link) throw new Error('no download link');
     title = pickTitle(json);
     const res = await axios.get(link, {
-      responseType: 'arraybuffer', timeout: 120000, headers: HEADERS, maxContentLength: MAX, maxBodyLength: MAX,
+      responseType: 'arraybuffer', timeout: 45000, headers: HEADERS, maxContentLength: MAX, maxBodyLength: MAX,
     });
     buf = Buffer.from(res.data);
   }
@@ -162,8 +158,8 @@ async function fetchOne(template, enc) {
 async function fromApis(videoUrl, errors) {
   const enc = encodeURIComponent(videoUrl);
   const list = apiList();
-  for (let i = 0; i < list.length; i += 8) {
-    const group = list.slice(i, i + 8).map((t) => {
+  for (let i = 0; i < list.length; i += list.length) {
+    const group = list.slice(i, i + list.length).map((t) => {
       const host = (t.match(/^https?:\/\/([^/]+)/i) || [])[1] || t;
       return fetchOne(t, enc).catch((e) => { errors.push(`${host}: ${e.message}`); throw e; });
     });
@@ -225,16 +221,26 @@ async function toMp3(buf, mime) {
   return { buf, mime };
 }
 
+const playCache = new Map();
 async function downloadFullAudio(videoUrl) {
   const errors = [];
+  const id = videoIdFrom(videoUrl);
+  if (id && playCache.has(id)) return playCache.get(id);
   if (videoUrl) {
-    for (const source of [fromXcasperMusic, fromApis, fromYtdl, fromYtDlp]) {
-      const got = await source(videoUrl, errors);
-      if (got) { const out = await toMp3(got.buf, got.mime); return { buf: out.buf, mime: out.mime, title: got.title }; }
-    }
+    // Race every source in parallel: first valid full track wins (fastest).
+    const racers = [fromXcasperMusic, fromApis, fromYtdl, fromYtDlp].map((fn) => fn(videoUrl, errors).then((g) => { if (!g) throw new Error('empty'); return g; }));
+    try {
+      const got = await Promise.any(racers);
+      const out = await toMp3(got.buf, got.mime);
+      const result = { buf: out.buf, mime: out.mime, title: got.title, source: got.source || '' };
+      if (id) { playCache.set(id, result); while (playCache.size > 20) playCache.delete(playCache.keys().next().value); }
+      return result;
+    } catch {}
+    const got = await fromYtDlp(videoUrl, errors);
+    if (got) { const out = await toMp3(got.buf, got.mime); return { buf: out.buf, mime: out.mime, title: got.title }; }
   }
-  logError('Play', `all full-track audio sources failed -> ${errors.join(' | ')}`);
-  throw new Error('could not fetch the full song right now; try again or use another name');
+  logError('Play', `all full-track audio sources failed -> ${errors.slice(0,8).join(' | ')}`);
+  throw new Error('all music sources are busy right now; try again in a minute or use .video');
 }
 
 // Kept under its old export name for compatibility with any local callers.
