@@ -67,7 +67,7 @@ function menuContext({ sendButtonsImpl, sendMessageImpl, treeText } = {}) {
     resolveMenuChannel: async () => null,
     BOT_NAME: 'BAYMAX MD', commandPrefix: '.', MENU_IMAGE_URL: 'https://files.catbox.moe/gux10e.jpg',
     menuCategoryRows: () => [{ id: '.category:tools', title: 'Tools' }],
-    withTimeout: (p) => p,
+    withTimeout: (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out`)), ms))]), fs, path, __dirname: path.join(__dirname, '../src'), readMenuImage: (f) => fs.readFileSync(f), isSupportedImageBuffer: (b) => Buffer.isBuffer(b) && b[0] === 0xff && b[1] === 0xd8, isJpegBuffer: (b) => Buffer.isBuffer(b) && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9,
     menuReplyChats: new Map(),
     logger: { warn() {}, info() {}, debug() {} },
     describeSendError, chunkText,
@@ -102,7 +102,8 @@ test('DM/group .menu: ONE linked entity with large thumbnail, full list, channel
     assert.equal(ctx.forwardedNewsletterMessageInfo.newsletterName, 'BAYMAX MD')
     assert.equal(ctx.externalAdReply.title, 'BAYMAX MD')
     assert.equal(ctx.externalAdReply.body, 'Owner: Cyberdogg • Credits: Tylor White')
-    assert.equal(ctx.externalAdReply.thumbnailUrl, 'https://files.catbox.moe/gux10e.jpg')
+    assert.ok(Buffer.isBuffer(ctx.externalAdReply.thumbnail) && ctx.externalAdReply.thumbnail.length < 20000, 'small bundled thumbnail buffer, no network fetch')
+    assert.equal(ctx.externalAdReply.thumbnailUrl, undefined)
     assert.equal(ctx.externalAdReply.renderLargerThumbnail, true)
     assert.equal(ctx.externalAdReply.mediaType, 1)
     assert.equal(ctx.externalAdReply.sourceUrl, 'https://whatsapp.com/channel/0029Vb7eSHf42Dcmdd3XA326')
@@ -203,4 +204,71 @@ test('menu is never deleted: loader sends no placeholder/delete and own-delete g
   await context.sendMenu('111@lid', '111@lid', { quoted: { key: { id: 'q', remoteJid: '111@lid' }, message: { conversation: '.menu' } } })
   assert.equal(calls.length, 1, 'one linked long list')
   assert.ok(calls.every((c) => !c.content.delete), 'no delete call after menu')
+})
+
+test('menu send timeout falls back to bare text; DM menu bypasses chat queue', async () => {
+  const calls = []
+  let attempts = 0
+  const { context } = menuContext({
+    sendMessageImpl: async (jid, content) => {
+      attempts += 1
+      if (content.contextInfo) return new Promise(() => {}) // hung linked send
+      calls.push({ jid, content }); return { key: { id: 'm' } }
+    }
+  })
+  context.process.env.MENU_SEND_TIMEOUT_MS = '50'
+  const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
+  await context.sendMenu('111@lid', '111@lid', {})
+  assert.equal(attempts, 2, 'hung linked send times out, bare text delivered')
+  assert.equal(calls.length, 1)
+  assert.match(source, /isMenuCommandText\(getText\(message\)\)[\s\S]*runHandler\(\)/, 'menu fast path bypasses per-chat queue')
+  assert.match(source, /\[MENU\] Received \(fast path\)/)
+  assert.ok(fs.statSync(path.join(__dirname, '../assets/menu-thumb.jpeg')).size < 20000, 'bundled thumbnail is small')
+})
+
+test('.repo Connection Closed retries bare text after reconnect, no raw failure', async () => {
+  const sent = []
+  let attempts = 0
+  const closed = () => { const e = new Error('Connection Closed'); e.output = { statusCode: 428 }; return e }
+  const plugin = createRepoPlugin({
+    env: { REPO_RETRY_DELAY_MS: '1' },
+    sleep: async () => {},
+    getRepo: async () => { throw new Error('GitHub API returned HTTP 403') },
+    sendButtons: async () => { throw closed() }
+  })
+  const socket = {
+    user: { id: '254700000001@s.whatsapp.net' },
+    sendMessage: async (to, content) => { attempts += 1; sent.push({ to, content }); return { key: { id: 'r' } } }
+  }
+  const result = await plugin.execute({
+    socket, getSocket: () => socket,
+    message: { key: { id: 'q', remoteJid: '254700000002@s.whatsapp.net' } },
+    jid: '254700000002@s.whatsapp.net', logger: { warn() {} }
+  })
+  assert.equal(attempts, 1, 'bare retry delivered once')
+  assert.match(sent[0].content.text, /BAYMAX-MD/)
+  assert.ok(result?.key, 'success result, not a thrown Connection Closed')
+})
+
+test('.repo still reconnecting queues bare text instead of failing', async () => {
+  const closed = () => new Error('Connection Closed')
+  let calls = 0
+  const plugin = createRepoPlugin({
+    env: { REPO_RETRY_DELAY_MS: '1' },
+    sleep: async () => {},
+    getRepo: async () => { throw new Error('offline') },
+    sendButtons: async () => { throw closed() }
+  })
+  const socket = {
+    user: { id: '254700000001@s.whatsapp.net' },
+    sendMessage: async () => { calls += 1; if (calls < 3) throw closed(); return { key: { id: 'r' } } }
+  }
+  const result = await plugin.execute({
+    socket, getSocket: () => socket,
+    message: { key: { id: 'q', remoteJid: '254700000002@s.whatsapp.net' } },
+    jid: '254700000002@s.whatsapp.net', logger: { warn() {} }
+  })
+  assert.deepEqual(result, { queued: true })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(calls >= 3, 'queued retry eventually delivered')
 })

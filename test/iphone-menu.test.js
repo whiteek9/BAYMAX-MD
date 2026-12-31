@@ -51,7 +51,7 @@ function menuContextForTest() {
     bundledMenuImage: () => Buffer.from('bundled-menu-1'),
     menuReplyChats: chats,
     logger: { warn() {}, info() {}, debug() {}, error() {} },
-    withTimeout: (promise) => promise,
+    withTimeout: (promise, ms, label) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out`)), ms))]), fs, path, __dirname: path.join(__dirname, '../src'), readMenuImage: (f) => fs.readFileSync(f), isSupportedImageBuffer: (b) => Buffer.isBuffer(b) && b[0] === 0xff && b[1] === 0xd8, isJpegBuffer: (b) => Buffer.isBuffer(b) && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9,
     resolveMenuChannel: async () => null, menuChannelUrl: () => 'https://whatsapp.com/channel/test',
     menuProfileText: () => 'profile', tiny: (t) => t, menuTreeText: () => 'tree',
     menuContext: () => ({}), categoryLabel: (c) => c,
@@ -74,7 +74,8 @@ test('sendMenu sends ONE linked entity: large thumbnail + long list + View Chann
   assert.equal(calls[0].opts.contextInfo.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
   assert.equal(calls[0].opts.contextInfo.externalAdReply.title, 'BAYMAX MD')
   assert.equal(calls[0].opts.contextInfo.externalAdReply.body, 'Owner: Cyberdogg • Credits: Tylor White')
-  assert.equal(calls[0].opts.contextInfo.externalAdReply.thumbnailUrl, 'https://files.catbox.moe/gux10e.jpg')
+  assert.ok(Buffer.isBuffer(calls[0].opts.contextInfo.externalAdReply.thumbnail) && calls[0].opts.contextInfo.externalAdReply.thumbnail.length < 20000, 'small bundled thumbnail buffer')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.thumbnailUrl, undefined)
   assert.equal(calls[0].opts.contextInfo.externalAdReply.renderLargerThumbnail, true)
   assert.equal(calls[0].opts.contextInfo.externalAdReply.sourceUrl, 'https://whatsapp.com/channel/test')
   assert.equal(calls[0].opts.contextInfo.externalAdReply.mediaUrl, 'https://whatsapp.com/channel/test')
@@ -124,7 +125,8 @@ test('startup notice sends YOUR BAYMAX IS ALIVE to the deployer once per start',
   assert.ok(source.includes('startupNoticeSent'))
   assert.ok(!source.includes('buttons: startupButtons()'))
   assert.ok(source.includes('Reply *${prefix}getsession*') || source.includes('getsession'))
-  assert.ok(source.includes('startupImageUrl()'))
+  assert.ok(source.includes('bundled:assets/${name}'))
+  assert.ok(!source.includes('startupImageUrl()'))
 })
 test('unsupported interactive controls retain photo and all actionable choices', async () => {
   const { sendButtons } = require('../src/lib/buttons')
@@ -191,7 +193,8 @@ test('sendMenu linked thumbnail defaults to gux10e and never sends a separate im
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
   assert.equal(calls.length, 1)
   assert.ok(!calls[0].opts.image)
-  assert.equal(calls[0].opts.contextInfo.externalAdReply.thumbnailUrl, 'https://files.catbox.moe/gux10e.jpg')
+  assert.ok(Buffer.isBuffer(calls[0].opts.contextInfo.externalAdReply.thumbnail) && calls[0].opts.contextInfo.externalAdReply.thumbnail.length < 20000, 'small bundled thumbnail buffer')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.thumbnailUrl, undefined)
   assert.ok(source.includes("MENU_IMAGE_URL = process.env.MENU_IMAGE_URL || 'https://files.catbox.moe/gux10e.jpg'"))
   assert.ok(source.includes('renderLargerThumbnail: true'))
 })

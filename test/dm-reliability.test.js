@@ -104,3 +104,34 @@ test('index wires DM reply JID, blocked logs, dmtest and startup retry', () => {
   assert.ok(indexSource.includes('baymaxDefaultsMigration(loadSettings(), loadAccessState())'))
   assert.ok(indexSource.includes('resolveOwnJid({ user: socket?.user, botJid, pnForJid })'))
 })
+
+test('resolveReplyJid: participantAlt, learned, own-account and signal mapping to PN', async () => {
+  const { resolveReplyJid, messageForReply } = require('../src/lib/dm-reliability')
+  assert.deepEqual(
+    await resolveReplyJid({ key: { remoteJid: '79818292986081@lid', participantAlt: '254700000010@s.whatsapp.net' } }),
+    { jid: '254700000010@s.whatsapp.net', source: 'participantAlt' })
+  assert.deepEqual(
+    await resolveReplyJid({ key: { remoteJid: '111@lid' } }, { pnForJid: () => '254700000011@s.whatsapp.net' }),
+    { jid: '254700000011@s.whatsapp.net', source: 'learned-map' })
+  // Self-chat: linked account addressed by its own LID -> own PN inbox.
+  assert.deepEqual(
+    await resolveReplyJid({ key: { remoteJid: '79818292986081@lid' } },
+      { socket: { user: { id: '254700000012@s.whatsapp.net', lid: '79818292986081@lid' } }, ownJid: '254700000012@s.whatsapp.net' }),
+    { jid: '254700000012@s.whatsapp.net', source: 'own-account' })
+  assert.deepEqual(
+    await resolveReplyJid({ key: { remoteJid: '222@lid' } },
+      { socket: { signalRepository: { lidMapping: { getPNForLID: async () => '254700000013@s.whatsapp.net' } } } }),
+    { jid: '254700000013@s.whatsapp.net', source: 'signal-repository' })
+  assert.deepEqual(await resolveReplyJid({ key: { remoteJid: '333@lid' } }),
+    { jid: '333@lid', source: 'lid-fallback' })
+  // Quoted key rewritten into the PN chat; group quote untouched.
+  const msg = { key: { id: 'q', remoteJid: '79818292986081@lid', participant: '79818292986081@lid' }, message: { conversation: '.menu' } }
+  const adjusted = messageForReply(msg, '254700000010@s.whatsapp.net')
+  assert.equal(adjusted.key.remoteJid, '254700000010@s.whatsapp.net')
+  assert.equal(adjusted.key.participant, '254700000010@s.whatsapp.net')
+  assert.equal(adjusted.key.remoteJidAlt, '79818292986081@lid')
+  const group = { key: { id: 'g', remoteJid: '120363000000000000@g.us' } }
+  assert.equal(messageForReply(group, '120363000000000000@g.us'), group)
+  assert.ok(indexSource.includes('[DM] LID reply mapping lid='))
+  assert.ok(indexSource.includes('resolveReplyJid(message, { pnForJid, socket, ownJid: deployerJid() })'))
+})

@@ -12,7 +12,7 @@ const { enforceBadWords } = require('./lib/bad-words')
 const { resolvePublicPort, resolvePublicBase } = require('./lib/hosting')
 const { reconnectDelay, watchdogAction, conflictDelay, silentDeathAction, decryptFailureAction, sendFailureAction, memoryAction, hostSleepAction } = require('./lib/stability')
 const { sessionJitterMs } = require('./lib/session-capacity')
-const { isSupportedImageBuffer, fetchValidatedImage } = require('./lib/menu-image')
+const { isJpegBuffer, isSupportedImageBuffer, fetchValidatedImage } = require('./lib/menu-image')
 const { MENU_STYLES, MENU_STYLE_NAMES, resolveMenuStyle, menustyleDecision, collectMenuStats, statsHeader, iphoneMenu, referenceListMenu } = require('./lib/menu-presentation')
 const { SPINNER, loadingText } = require('./lib/loading')
 const { createTtlCache, createMessageStore, createThrottle, createGroupCache, createChatQueue, isRateLimitError, isDecryptFailure, withTimeout } = require('./lib/reliability')
@@ -20,8 +20,8 @@ const { cleanNumber, createPairing, isLinked, numberProblem } = require('./lib/p
 const { createSingleFlight, disposeSocket } = require('./lib/connection-guard')
 const { senderIds, pnForJid, rememberPair, rememberParticipants, isLid } = require('./lib/group-admin')
 const { extractButtonId, sendButtons, withAutoButtons, unwrap: unwrapContent, describeSendError, isPermanentSendError, cachedButtonFailure, chunkText } = require('./lib/buttons')
-const { startupImageUrl, startupCaption, getSessionCommandFor } = require('./lib/get-session')
-const { resolveOwnJid, replyJidForMessage, lidPnPairs, baymaxDefaultsMigration, sendWithRetry } = require('./lib/dm-reliability')
+const { startupCaption, getSessionCommandFor } = require('./lib/get-session')
+const { resolveOwnJid, replyJidForMessage, resolveReplyJid, messageForReply, lidPnPairs, baymaxDefaultsMigration, sendWithRetry } = require('./lib/dm-reliability')
 const { buildPingCard, buildPlanetCard } = require('./lib/ping-card')
 const { verifiedQuote, menuQuote, channelContext } = require('./lib/message-style')
 const consoleChat = require('./lib/console-chat')
@@ -729,7 +729,7 @@ function requesterJid(message, chatJid) {
   const key = message?.key || {}
   // Prefer the phone-number identity so owner/ban/cooldown keys are stable
   // whether WhatsApp addresses the sender by PN or by hidden LID.
-  return key.participantPn || key.senderPn || key.remoteJidAlt ||
+  return key.participantPn || key.senderPn || key.remoteJidAlt || key.participantAlt ||
     (isLid(key.participant) ? pnForJid(key.participant) : '') ||
     key.participant || chatJid
 }
@@ -1181,24 +1181,29 @@ async function sendStartupNotice() {
       if (!recipient) throw new Error('deployer JID not known yet')
       const menuConfig = loadMenu()
       const caption = startupCaption({ botName: BOT_NAME, recipient, prefix: commandPrefix, mode: getBotMode(), ownerName: menuConfig.ownerName, credits: menuConfig.credits }).slice(0, 1000)
+      // Bundled validated JPEG only — never fetch a remote alive image.
+      // The old catbox URL could return HTML/AVIF/truncated bytes (or hang),
+      // Sharp then threw "unsupported image format" and WhatsApp 500'd in a
+      // retry loop. assets/startup.jpeg is a known-good baseline JPEG;
+      // STARTUP_IMAGE_URL=off sends text only.
       let image = null
-      const imageUrl = startupImageUrl()
-      if (imageUrl) image = await fetchValidatedImage(imageUrl).catch((error) => {
-        console.log(`[STARTUP] Alive image fetch failed error=${describeSendError(error)}; trying bundled image`)
-        return null
-      })
-      if (!image) {
+      let imageSource = 'none'
+      if (!/^(off|none|false)$/i.test(String(process.env.STARTUP_IMAGE_URL || '').trim())) {
         for (const name of ['startup.jpeg', 'menu-1.jpeg']) {
           const local = path.join(__dirname, '..', 'assets', name)
-          if (fs.existsSync(local)) {
+          try {
             const buffer = readMenuImage(local)
-            if (isSupportedImageBuffer(buffer)) { image = buffer; break }
+            if (isJpegBuffer(buffer)) { image = buffer; imageSource = `bundled:assets/${name}`; break }
+            console.log(`[STARTUP] Bundled alive image assets/${name} is not a valid JPEG; skipping`)
+          } catch (error) {
+            console.log(`[STARTUP] Bundled alive image assets/${name} unreadable error=${describeSendError(error)}; skipping`)
           }
         }
       }
       if (image) {
         try {
           await socket.sendMessage(recipient, { image, caption })
+          console.log(`[STARTUP] Alive image sent chat=${recipient} source=${imageSource}`)
           return recipient
         } catch (error) {
           console.log(`[STARTUP] Alive image failed chat=${recipient} error=${describeSendError(error)}; sending text once`)
@@ -1513,6 +1518,41 @@ async function sendListMenu(jid, requester, quoted) {
 // The text ends with the channel quote/footer. Only a menu over
 // WhatsApp's safe ~60k text limit is chunked.
 const MENU_TEXT_LIMIT = 60000
+const menuSendTimeoutMs = () => Math.max(50, Number(process.env.MENU_SEND_TIMEOUT_MS || 8000))
+
+// Small bundled thumbnail (assets/menu-thumb.jpeg, ~5KB, made from the
+// default bot image) sent as a buffer in externalAdReply. The old
+// thumbnailUrl made WhatsApp/Baileys fetch catbox on every .menu, which
+// could stall the DM reply; a cached local buffer never touches network.
+let menuThumbnailCache = null
+function menuThumbnail() {
+  if (menuThumbnailCache) return menuThumbnailCache
+  for (const name of ['menu-thumb.jpeg', 'menu-1.jpeg']) {
+    try {
+      const buffer = readMenuImage(path.join(__dirname, '..', 'assets', name))
+      if (isJpegBuffer(buffer)) {
+        menuThumbnailCache = { buffer, source: `bundled:assets/${name}` }
+        return menuThumbnailCache
+      }
+    } catch { /* try next bundled image */ }
+  }
+  menuThumbnailCache = { buffer: null, source: 'none' }
+  return menuThumbnailCache
+}
+
+// Full command tree + channel footer are identical for every requester;
+// build once per MENU.js/plugin-set change instead of on every .menu.
+let menuBodyCache = null
+function menuBodyText(menuConfig) {
+  const key = `${commandPrefix}|${configuredMenuChannelJid(menuConfig)}|${menuChannelUrl(menuConfig)}|${resolvedChannel?.name || ''}`
+  if (menuBodyCache && menuBodyCache.config === menuConfig && menuBodyCache.key === key) return menuBodyCache.text
+  const text = [
+    `▢ ./${tiny('Commands')}`, '└──', menuTreeText(menuConfig), `└─ ${BOT_NAME}`,
+    menuChannelFooter(menuConfig)
+  ].join('\n')
+  menuBodyCache = { config: menuConfig, key, text }
+  return text
+}
 
 function menuChannelFooter(menuConfig) {
   const channelName = resolvedChannel?.name || menuConfig.channelName || BOT_NAME
@@ -1545,7 +1585,7 @@ function menuLinkedContext(menuConfig) {
       body: `Owner: ${menuConfig.ownerName} • Credits: ${menuConfig.credits || 'Tylor White'}`,
       mediaType: 1,
       renderLargerThumbnail: true,
-      thumbnailUrl: MENU_IMAGE_URL,
+      ...(menuThumbnail().buffer ? { thumbnail: menuThumbnail().buffer } : {}),
       sourceUrl: linkUrl,
       mediaUrl: linkUrl
     }
@@ -1553,16 +1593,13 @@ function menuLinkedContext(menuConfig) {
 }
 
 async function sendPlainMenuText(jid, requester, quoted) {
+  const startedAt = Date.now()
   const menuConfig = loadMenu()
   // Resolve the channel name/JID from its link only when no JID is configured.
   if (!configuredMenuChannelJid(menuConfig) && menuChannelUrl(menuConfig)) {
     try { await resolveMenuChannel() } catch { /* footer still sends plain */ }
   }
-  const text = [
-    menuProfileText(menuConfig, requester), '',
-    `▢ ./${tiny('Commands')}`, '└──', menuTreeText(menuConfig), `└─ ${BOT_NAME}`,
-    menuChannelFooter(menuConfig)
-  ].join('\n')
+  const text = [menuProfileText(menuConfig, requester), '', menuBodyText(menuConfig)].join('\n')
 
   // One linked message in the same chat (LID/PN/group addressing preserved):
   // thumbnail card + full list + View Channel context together. No separate
@@ -1574,10 +1611,10 @@ async function sendPlainMenuText(jid, requester, quoted) {
     for (let i = 0; i < chunks.length; i += 1) {
       const content = { text: chunks[i] }
       if (i === 0) content.contextInfo = contextInfo
-      result = await socket.sendMessage(jid, content, i === 0 && quoted ? { quoted } : {})
+      result = await withTimeout(socket.sendMessage(jid, content, i === 0 && quoted ? { quoted } : {}), menuSendTimeoutMs(), 'Menu send')
     }
     menuReplyChats.set(jid, Date.now())
-    console.log(`[MENU] Linked menu sent chat=${jid} chars=${text.length} messages=${chunks.length} thumbnail=${MENU_IMAGE_URL} channel=${contextInfo.forwardedNewsletterMessageInfo?.newsletterJid || 'none'}`)
+    console.log(`[MENU] Linked menu sent chat=${jid} chars=${text.length} messages=${chunks.length} thumbnail=${menuThumbnail().source} channel=${contextInfo.forwardedNewsletterMessageInfo?.newsletterJid || 'none'} elapsedMs=${Date.now() - startedAt}`)
     return result
   } catch (error) {
     // Linked thumbnail/channel context or quote rejected: retry the SAME
@@ -1585,16 +1622,16 @@ async function sendPlainMenuText(jid, requester, quoted) {
     console.log(`[MENU] Linked menu failed chat=${jid} error=${describeSendError(error)}; retrying bare text once`)
     logger.warn({ err: error, jid }, 'Linked menu failed; retrying bare text')
     let result
-    for (const chunk of chunks) result = await socket.sendMessage(jid, { text: chunk })
+    for (const chunk of chunks) result = await withTimeout(socket.sendMessage(jid, { text: chunk }), menuSendTimeoutMs(), 'Menu bare send')
     menuReplyChats.set(jid, Date.now())
-    console.log(`[MENU] Bare long menu sent chat=${jid} chars=${text.length} messages=${chunks.length}`)
+    console.log(`[MENU] Bare long menu sent chat=${jid} chars=${text.length} messages=${chunks.length} elapsedMs=${Date.now() - startedAt}`)
     return result
   }
 }
 
 async function sendMenu(jid, requester, { forceText = false, quoted } = {}) {
   void forceText
-  console.log(`[MENU] Request chat=${jid} style=linked-long-list`)
+  console.log(`[MENU] Request chat=${jid} style=linked-long-list at=${new Date().toISOString()}`)
   return sendPlainMenuText(jid, requester, quoted)
 }
 
@@ -1696,14 +1733,32 @@ async function withMenuLoader(jid, quoted, command, send) {
   }
 }
 
+function isMenuCommandText(text) {
+  const value = String(text || '').trim().toLowerCase()
+  return ['menu', 'help', 'menutext', 'allmenu'].some((name) => value === `${commandPrefix}${name}` || value.startsWith(`${commandPrefix}${name} `))
+}
+
 async function handleMessage(message) {
   const rawJid = message?.key?.remoteJid
   if (!rawJid) return
   learnSenderNumber(message)
-  // Replies go to the sender's phone-number JID when WhatsApp addressed the
-  // DM by hidden LID and told us the number; sending to the raw LID (or a
-  // fake PN built from LID digits) is why DM replies vanished.
-  const jid = rawJid // Reply on same addressing WhatsApp used (LID DM replies to PN threw; error reply to raw LID arrived)
+  // DM replies go to the sender's phone-number JID: the user's visible
+  // inbox is the PN chat, so a reply sent to the raw LID (log said
+  // "sent", user saw nothing) is invisible there. Resolve LID->PN from
+  // alt fields / learned map / own account / signal-repository mapping;
+  // fall back to the LID only when the PN is genuinely unknown. The
+  // quoted key is rewritten to the PN chat (quoting the raw LID key in
+  // the PN chat is what threw in the earlier attempt).
+  let jid = rawJid
+  if (!isGroup(rawJid) && rawJid !== 'status@broadcast' && !rawJid.endsWith('@newsletter')) {
+    const resolved = await resolveReplyJid(message, { pnForJid, socket, ownJid: deployerJid() })
+    jid = resolved.jid || rawJid
+    if (jid !== rawJid) {
+      console.log(`[DM] LID reply mapping lid=${rawJid} pn=${jid} source=${resolved.source}`)
+      rememberPair(rawJid, jid)
+      message = messageForReply(message, jid)
+    }
+  }
 
   if (isStatusMessage(message)) {
     if (message.key.fromMe || !isFreshStatus(message)) return
@@ -1773,8 +1828,8 @@ async function handleMessage(message) {
   const senderForAccess = requesterJid(message, jid)
   let ownerOrSudo = isOwnerMessage(message, jid)
 
-  if (!ownerOrSudo && await enforceAntiLinks({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger }).catch((e)=>{logger.warn({err:e},'Anti-links failed');return false})) return
-  if (!ownerOrSudo && await enforceBadWords({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger }).catch((e)=>{logger.warn({err:e},'Bad-words failed');return false})) return
+  if (!isMenuCommandText(text) && !ownerOrSudo && await enforceAntiLinks({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger }).catch((e)=>{logger.warn({err:e},'Anti-links failed');return false})) return
+  if (!isMenuCommandText(text) && !ownerOrSudo && await enforceBadWords({ socket, message, jid, text, config: { ownerNumber: OWNER_NUMBER, prefix: commandPrefix }, logger }).catch((e)=>{logger.warn({err:e},'Bad-words failed');return false})) return
 
   // Enforce user ban & muted group before any bot interaction (owner/sudo exempt)
   if (!ownerOrSudo && (isUserBanned(senderForAccess) || senderIds(message).some((id) => isUserBanned(id)))) {
@@ -1783,8 +1838,8 @@ async function handleMessage(message) {
   }
   if (!ownerOrSudo && isGroup(jid) && isGroupBanned(jid)) return
 
-  await handleAfkMessage(socket, message, jid, text, commandPrefix).catch((err) => logger.debug({ err }, 'AFK handler error'))
-  if (await handleAutoReply(socket, message, jid, text, commandPrefix).catch(() => false)) return
+  if (!isMenuCommandText(text)) await handleAfkMessage(socket, message, jid, text, commandPrefix).catch((err) => logger.debug({ err }, 'AFK handler error'))
+  if (!isMenuCommandText(text) && await handleAutoReply(socket, message, jid, text, commandPrefix).catch(() => false)) return
 
   if (!isGroup(jid) && /^[1234]$/.test(text.trim()) && styleReplyPending(jid) &&
       (ownerOrSudo || isOwnerMessage(await messageForCommands(message, jid), jid))) {
@@ -1826,6 +1881,7 @@ async function handleMessage(message) {
     return
   }
   if (!isGroup(jid)) console.log(`[DM] Command ${commandPrefix}${command} from ${senderForAccess} chat=${jid}${rawJid !== jid ? ` (lid ${rawJid})` : ''} owner=${ownerOrSudo}`)
+  if (['menu', 'help', 'menutext', 'allmenu'].includes(command)) console.log(`[MENU] Received chat=${jid} from=${senderForAccess} group=${isGroup(jid)} at=${new Date().toISOString()}`)
 
   if (!ownerOrSudo) {
     const maint = getMaintenance()
@@ -1899,6 +1955,7 @@ async function handleMessage(message) {
       await plugin.execute({
         // Replies that offer a choice are sent with buttons; everything else is unchanged.
         socket: withAutoButtons(socket, { plugin, command, args, prefix: commandPrefix }),
+        getSocket: () => socket,
         message: commandMessage,
         jid,
         args,
@@ -2553,7 +2610,7 @@ async function connectToWhatsAppOnce() {
         // reply instead of delaying the command in this chat.
         processProtectedMessage(message).catch((error) => logger.debug({ err: error }, 'Protected-message handler failed'))
         forwardViewOnceToOwner(message, queueKey).catch(() => {})
-        chatQueue.run(queueKey, async () => {
+        const runHandler = async () => {
           try {
             await handleMessage(message)
           } catch (error) {
@@ -2561,10 +2618,19 @@ async function connectToWhatsAppOnce() {
             // user staring at a bot that looked switched off.
             logger.error({ err: error, jid: queueKey }, 'Message handler failed'); console.log(`[DM] handler failed chat=${queueKey}: ${error?.message || error}`)
             if (!isRateLimitError(error) && !backgroundQuiet()) {
-              socket.sendMessage(queueKey, { text: '⚠️ Something went wrong handling that. Please try again in a moment.' }, { quoted: message }).catch(() => {})
+              const errorJid = replyJidForMessage(message, pnForJid) || queueKey
+              socket.sendMessage(errorJid, { text: '⚠️ Something went wrong handling that. Please try again in a moment.' }, errorJid === queueKey ? { quoted: message } : {}).catch(() => {})
             }
           }
-        })
+        }
+        // .menu must never wait behind a slow/hung command in the same DM
+        // queue (group menu was instant while DM menu vanished): run it now.
+        if (isMenuCommandText(getText(message))) {
+          console.log(`[MENU] Received (fast path) chat=${queueKey} type=${type} at=${new Date().toISOString()}`)
+          runHandler().catch((error) => logger.error({ err: error, jid: queueKey }, 'Menu fast-path handler failed'))
+        } else {
+          chatQueue.run(queueKey, runHandler)
+        }
       } catch (error) {
         logger.error({ err: error }, 'Message handler failed')
       }
