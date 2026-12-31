@@ -17,7 +17,7 @@ Multi-session WhatsApp bot hosted via Telegram — full-featured BAYMAX MD bot.
 
 Your three photos are bundled as `assets/menu-1.jpeg`, `menu-2.jpeg`, and `menu-3.jpeg`, rotating in that order. Custom menu images/URLs still override them. The reference screenshots are not used as artwork.
 
-The default is `MENU_STYLE=iphone`: photo, compact owner/prefix/version/uptime/RAM header, category picker, Ping and Owner controls. Controls are native WhatsApp controls, not painted on the photos. Exact rendering depends on the recipient's WhatsApp client. If interactive controls fail, the same photo and choices appear as a normal caption. Category commands and number replies remain available.
+`.menu` (DM and group) sends the rotating menu image first, then ONE long text message with the full command list — no segments. The list ends with the View Channel quote/footer and carries the channel (newsletter) context so WhatsApp shows “View Channel” (first `AUTO_FOLLOW_CHANNELS` newsletter by default; override with `MENU_CHANNEL_JID`). If WhatsApp rejects the channel context, the same long list is resent bare once. Category number replies remain available.
 
 Existing saved styles take priority: send `.menustyle iphone` once (use your configured prefix). Fresh installations need no selection. Do not delete your data folder.
 
@@ -186,8 +186,8 @@ After deployment, verify `https://YOUR-RENDER-DOMAIN/health` returns JSON with `
 
 ## Commands
 
-- `.menu` or `.help` — show the starter menu
-- `.menustyle list` — show the full tree-style command list with a category picker
+- `.menu` or `.help` — menu image, then one long full command list ending with the View Channel footer
+- `.menustyle` — menu style picker (`.menu` itself is always the one long list)
 - `.ping` — check that the bot is responding
 - Any unavailable command — is ignored silently so duplicate or partially unwrapped WhatsApp events do not produce a misleading response
 - `.setprefix !` — change the command prefix; owner only

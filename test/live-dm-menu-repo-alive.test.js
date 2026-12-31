@@ -47,16 +47,22 @@ test('long plain fallback is text chunks, never an over-limit caption; quoted fa
   clearButtonFailureCache()
 })
 
-function menuContext({ sendButtonsImpl, sendMessageImpl }) {
+function menuContext({ sendButtonsImpl, sendMessageImpl, treeText } = {}) {
   const calls = []
   const context = {
+    process: { env: {} },
     console: { log() {} },
     getMenuStyle: () => 'iphone',
     cachedButtonFailure: () => null,
-    loadMenu: () => ({ categories: { tools: ['ping', 'repo'] } }),
+    loadMenu: () => ({ categories: { tools: ['ping', 'repo'] }, ownerName: 'Cyberdogg', credits: 'Tylor White', channelName: 'BAYMAX MD', channelUrl: '', channelJid: '' }),
     liveMenuStats: () => ({}),
     iphoneMenu: () => 'iphone menu',
-    menuHeaderImage: async () => { throw badRequest() },
+    menuHeaderImage: async () => Buffer.from('menu-photo'),
+    AUTO_FOLLOW_CHANNEL_JID: '',
+    AUTO_FOLLOW_CHANNELS: ['120363401194818136@newsletter', '120363414106998202@newsletter'],
+    resolvedChannel: null,
+    menuChannelUrl: () => '',
+    resolveMenuChannel: async () => null,
     BOT_NAME: 'BAYMAX MD', commandPrefix: '.',
     menuCategoryRows: () => [{ id: '.category:tools', title: 'Tools' }],
     withTimeout: (p) => p,
@@ -65,41 +71,59 @@ function menuContext({ sendButtonsImpl, sendMessageImpl }) {
     describeSendError, chunkText,
     menuProfileText: () => '*BAYMAX MD* profile',
     tiny: (t) => t,
-    menuTreeText: () => 'tree .ping .repo',
+    menuTreeText: () => treeText || 'tree .ping .repo',
     sendButtonMenu: async () => { throw badRequest() },
     sendListMenu: async () => { throw badRequest() },
     sendButtons: sendButtonsImpl,
     socket: { sendMessage: sendMessageImpl || (async (jid, content, options) => { calls.push({ jid, content, options }); return { key: { id: 'm' } } }) }
   }
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
-  vm.runInNewContext(source.slice(source.indexOf('async function sendPlainMenuText('), source.indexOf('// Chats that recently got the menu')), context)
+  vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
   return { context, calls }
 }
 
-test('DM .menu simulated LID and PN: image/button bad-request still delivers plain menu to same chat', async () => {
-  for (const jid of ['111222333@lid', '254711111111@s.whatsapp.net']) {
-    const { context, calls } = menuContext({ sendButtonsImpl: async () => { throw badRequest() } })
+test('DM/group .menu: image first, then ONE long list ending with channel quote + View Channel context', async () => {
+  const longTree = Array.from({ length: 400 }, (_, i) => `├─ .command${i}`).join('\n') // >3500 chars: old code segmented this
+  for (const jid of ['111222333@lid', '254711111111@s.whatsapp.net', '120363000000000000@g.us']) {
+    const { context, calls } = menuContext({ treeText: longTree })
     const quoted = { key: { id: 'q1', remoteJid: jid }, message: { conversation: '.menu' } }
     await context.sendMenu(jid, jid, { quoted })
-    assert.ok(calls.length >= 1, jid)
-    assert.ok(calls.every((c) => c.jid === jid), 'reply stays on incoming LID/PN addressing')
-    assert.match(calls.map((c) => c.content.text || '').join('\n'), /tree \.ping \.repo/)
-    assert.ok(calls.every((c) => !c.content.caption), 'no truncated caption menu')
+    assert.equal(calls.length, 2, `${jid}: image + one text only, no segments`)
+    assert.ok(calls.every((c) => c.jid === jid), 'reply stays on incoming LID/PN/group addressing')
+    assert.ok(Buffer.isBuffer(calls[0].content.image), 'rotating menu image first')
+    assert.ok((calls[0].content.caption || '').length <= 30, 'short image caption')
+    const text = calls[1].content.text
+    assert.ok(text.length > 3500 && text.includes('.command399'), 'full long list in one message')
+    assert.ok(text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'), 'channel quote/footer at the very end')
+    assert.match(text, /> 📢 \*View Channel\*/)
+    assert.equal(calls[1].content.contextInfo.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
+    assert.equal(calls[1].content.contextInfo.forwardedNewsletterMessageInfo.newsletterName, 'BAYMAX MD')
+    assert.ok(calls.every((c) => !c.content.delete), 'no auto-delete')
   }
 })
 
-test('DM .menu plain quote failure retries bare text in same chat', async () => {
+test('DM .menu channel-context/quote rejection retries bare same long text once', async () => {
   const calls = []
   const { context } = menuContext({
-    sendButtonsImpl: async () => { throw badRequest() },
     sendMessageImpl: async (jid, content, options = {}) => {
-      if (options.quoted) throw badRequest()
+      if (content.contextInfo || options.quoted) throw badRequest()
       calls.push({ jid, content }); return { key: { id: 'm' } }
     }
   })
   await context.sendMenu('111@lid', '111@lid', { quoted: { key: { id: 'q', remoteJid: '111@lid' }, message: { conversation: '.menu' } } })
-  assert.equal(calls[0].jid, '111@lid')
-  assert.match(calls[0].content.text, /BAYMAX MD/)
+  assert.equal(calls.length, 2, 'image + one bare text')
+  assert.equal(calls[1].jid, '111@lid')
+  assert.ok(!calls[1].content.contextInfo)
+  assert.match(calls[1].content.text, /tree \.ping \.repo/)
+  assert.ok(calls[1].content.text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'))
+})
+
+test('DM .menu image failure still sends the one long list', async () => {
+  const { context, calls } = menuContext({})
+  context.menuHeaderImage = async () => { throw badRequest() }
+  await context.sendMenu('111@lid', '111@lid', {})
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].content.text, /View Channel/)
 })
 
 test('alive caption says reply .getsession and permanent errors do not retry', async () => {
@@ -171,8 +195,8 @@ test('menu is never deleted: loader sends no placeholder/delete and own-delete g
   // Anti-delete forwarding preserved; it never deletes, own messages skipped.
   assert.match(source, /forwardProtectedMessage\(entry, 'anti-delete'/)
   assert.match(source, /if \(message\?\.key\?\.fromMe\) return\n  antiDeleteCache\.remember/)
-  const { context, calls } = menuContext({ sendButtonsImpl: async () => { throw badRequest() } })
+  const { context, calls } = menuContext({})
   await context.sendMenu('111@lid', '111@lid', { quoted: { key: { id: 'q', remoteJid: '111@lid' }, message: { conversation: '.menu' } } })
-  assert.ok(calls.length >= 1)
+  assert.equal(calls.length, 2, 'image + one long list')
   assert.ok(calls.every((c) => !c.content.delete), 'no delete call after menu')
 })

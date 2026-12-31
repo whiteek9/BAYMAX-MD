@@ -44,7 +44,7 @@ test('reference list menu keeps the screenshot layout with BAYMAX MD details and
 
 test('list style sends one catalog card with See all options and Menu/Info/Live games', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
-  const listMenu = source.slice(source.indexOf('async function sendListMenu('), source.indexOf('// One message: the menu picture'))
+  const listMenu = source.slice(source.indexOf('async function sendListMenu('), source.indexOf('// .menu (DM + group)'))
   for (const value of [
     'referenceListMenu({',
     'image: await menuHeaderImage(menuConfig)',
@@ -55,7 +55,7 @@ test('list style sends one catalog card with See all options and Menu/Info/Live 
     'quoted }',
     "isGroup(jid) ? { contextInfo: menuContext() }"
   ]) assert.ok(listMenu.includes(value), value)
-  assert.ok(source.includes("style === 'list'"))
+  assert.ok(source.includes('style=long-list'), '.menu is one long list for every style')
   // MENU.js bundled menu photos must survive loadMenu(), not be dropped on the floor.
   assert.ok(source.includes('menuLocalMedia: Array.isArray(menu.menuLocalMedia) ? menu.menuLocalMedia : []'))
 })

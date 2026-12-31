@@ -20,6 +20,8 @@ module.exports = {
     'https://files.catbox.moe/wwma5d.jpg'
   ],
   channelUrl: '', // BAYMAX channel link (optional; channels auto-follow by JID)
+  channelName: 'BAYMAX MD', // shown in the View Channel footer at the end of .menu
+  channelJid: '', // optional; defaults to first AUTO_FOLLOW_CHANNELS newsletter
   ownerName: 'Cyberdogg',
   credits: 'Tylor White',
   library: '@whiskeysockets/baileys',

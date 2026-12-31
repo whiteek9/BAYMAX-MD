@@ -42,8 +42,8 @@ test('iPhone card matches the compact reference without drawing controls or list
 })
 function menuContextForTest() {
   const calls = [], chats = new Map(), photo = Buffer.from('test-photo')
-  return { calls, chats, photo, context: {
-    menuQuote: () => undefined, getMenuStyle: () => 'iphone', loadMenu: () => ({ categories: { tools: ['ping'] } }),
+  return { calls, chats, photo, context: { process: { env: {} },
+    menuQuote: () => undefined, getMenuStyle: () => 'iphone', loadMenu: () => ({ categories: { tools: ['ping'] }, ownerName: 'Cyberdogg', credits: 'Tylor White', channelName: 'BAYMAX MD', channelUrl: '', channelJid: '' }),
     liveMenuStats: () => collectMenuStats(input), iphoneMenu, BOT_NAME: 'BAYMAX MD', commandPrefix: '!',
     menuCategoryRows: () => [{ id: '!category:tools', title: 'Tools' }],
     menuHeaderImage: async () => photo, menuReplyChats: chats,
@@ -52,31 +52,32 @@ function menuContextForTest() {
     resolveMenuChannel: async () => null, menuChannelUrl: () => 'https://whatsapp.com/channel/test',
     menuProfileText: () => 'profile', tiny: (t) => t, menuTreeText: () => 'tree',
     menuContext: () => ({}), categoryLabel: (c) => c,
+    AUTO_FOLLOW_CHANNEL_JID: '', AUTO_FOLLOW_CHANNELS: ['120363401194818136@newsletter'], resolvedChannel: null,
     menuMediaFor: async () => ({ image: photo }),
     sendButtons: async (socket, jid, opts) => calls.push({ jid, opts }), cachedButtonFailure: () => null,
     describeSendError: (e) => e.message, chunkText: (t) => [t],
     socket: { sendMessage: async (jid, content) => calls.push({ jid, opts: content }) }
   } }
 }
-test('actual iPhone sendMenu path sends a photo with category picker, Ping and Owner', async () => {
+test('sendMenu sends menu image then one long list with View Channel footer (all styles)', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
   const { calls, chats, photo, context } = menuContextForTest()
-  vm.runInNewContext(source.slice(source.indexOf('async function sendPlainMenuText('), source.indexOf('// Chats that recently got the menu')), context)
+  vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 2, 'image + one text, no segments/buttons')
   assert.equal(calls[0].opts.image, photo)
-  assert.equal(calls[0].opts.list.rows[0].id, '!category:tools')
-  assert.equal(calls[0].opts.buttons[0].id, '!ping')
-  assert.equal(calls[0].opts.buttons[1].id, '!owner')
+  assert.match(calls[1].opts.text, /tree/)
+  assert.ok(calls[1].opts.text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'))
+  assert.equal(calls[1].opts.contextInfo.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
   assert.ok(chats.has('test@s.whatsapp.net'))
 })
-test('iPhone menu falls back to plain menu text when buttons are rejected', async () => {
+test('sendMenu bare-text fallback when channel context is rejected', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
   const { calls, context } = menuContextForTest()
-  context.sendButtons = async () => { throw new Error('relay rejected') }
-  vm.runInNewContext(source.slice(source.indexOf('async function sendPlainMenuText('), source.indexOf('// Chats that recently got the menu')), context)
+  context.socket = { sendMessage: async (jid, content) => { if (content.contextInfo) throw new Error('bad-request'); calls.push({ jid, opts: content }) } }
+  vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
-  assert.ok(calls.some((c) => c.opts.text && c.opts.text.includes('tree')), 'plain menu text with command tree still sent')
+  assert.ok(calls.some((c) => c.opts.text && c.opts.text.includes('tree') && !c.opts.contextInfo), 'bare long list still sent')
 })
 test('fresh or invalid settings default to iPhone; explicit saved styles remain intact', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')

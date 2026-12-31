@@ -696,6 +696,8 @@ function loadMenu() {
       metadataLabels: menu.metadataLabels && typeof menu.metadataLabels === 'object' ? menu.metadataLabels : {},
       categories: withAllCommands(menu.categories && typeof menu.categories === 'object' ? menu.categories : {}),
       channelUrl: typeof menu.channelUrl === 'string' ? menu.channelUrl : '',
+      channelName: typeof menu.channelName === 'string' ? menu.channelName : '',
+      channelJid: typeof menu.channelJid === 'string' ? menu.channelJid : '',
       menuMedia: Array.isArray(menu.menuMedia) ? menu.menuMedia : [],
       menuLocalMedia: Array.isArray(menu.menuLocalMedia) ? menu.menuLocalMedia : []
     }
@@ -1387,9 +1389,20 @@ async function resolveMenuChannel() {
   return resolvedChannel
 }
 
-function menuContext() {
-  const jid = AUTO_FOLLOW_CHANNEL_JID || resolvedChannel?.jid
-  return channelContext({ channelJid: jid, channelName: resolvedChannel?.name || BOT_NAME })
+function configuredMenuChannelJid(menuConfig) {
+  const candidates = [
+    process.env.MENU_CHANNEL_JID,
+    AUTO_FOLLOW_CHANNEL_JID,
+    menuConfig?.channelJid,
+    ...(Array.isArray(AUTO_FOLLOW_CHANNELS) ? AUTO_FOLLOW_CHANNELS : []),
+    resolvedChannel?.jid
+  ]
+  return candidates.map((v) => String(v || '').trim()).find((v) => /^\d+@newsletter$/.test(v)) || ''
+}
+
+function menuContext(menuConfig) {
+  const jid = configuredMenuChannelJid(menuConfig)
+  return channelContext({ channelJid: jid, channelName: resolvedChannel?.name || menuConfig?.channelName || BOT_NAME })
 }
 
 // The picture used on top of button menus: configured link first, then the built-in picture.
@@ -1471,67 +1484,90 @@ async function sendListMenu(jid, requester, quoted) {
   menuReplyChats.set(jid, Date.now())
 }
 
-// One message: the menu picture, the short bot details, the category pick-list and the buttons.
-// The commands of a category are shown only after that category is picked.
+// .menu (DM + group): rotating menu image first (short caption), then ONE
+// long text message with the full command list — never segments for a
+// normal menu. The text ends with the channel quote/footer and carries
+// forwardedNewsletterMessageInfo so WhatsApp shows "View Channel".
+// Only a menu over WhatsApp's safe ~60k text limit is chunked.
+const MENU_TEXT_LIMIT = 60000
+
+function menuChannelFooter(menuConfig) {
+  const channelName = resolvedChannel?.name || menuConfig.channelName || BOT_NAME
+  const url = menuChannelUrl(menuConfig)
+  return [
+    '',
+    '> 📢 *View Channel*',
+    `> _Follow the ${channelName} channel for updates._`,
+    ...(url ? [`> ${url}`] : []),
+    `> 👑 Owner: ${menuConfig.ownerName} • Credits: ${menuConfig.credits || 'Tylor White'}`
+  ].join('\n')
+}
+
+function menuNewsletterContext(menuConfig) {
+  const newsletterJid = configuredMenuChannelJid(menuConfig)
+  if (!newsletterJid) return null
+  return {
+    isForwarded: true,
+    forwardingScore: 999,
+    forwardedNewsletterMessageInfo: {
+      newsletterJid,
+      newsletterName: resolvedChannel?.name || menuConfig.channelName || BOT_NAME,
+      serverMessageId: -1
+    }
+  }
+}
+
 async function sendPlainMenuText(jid, requester, quoted) {
   const menuConfig = loadMenu()
+  // Resolve the channel name/JID from its link only when no JID is configured.
+  if (!configuredMenuChannelJid(menuConfig) && menuChannelUrl(menuConfig)) {
+    try { await resolveMenuChannel() } catch { /* footer still sends plain */ }
+  }
   const text = [
     menuProfileText(menuConfig, requester), '',
-    `_Reply with a category number (for example 1), or send ${commandPrefix}allmenu._`, '',
-    `▢ ./${tiny('Commands')}`, '└──', menuTreeText(menuConfig), `└─ ${BOT_NAME}`
+    `▢ ./${tiny('Commands')}`, '└──', menuTreeText(menuConfig), `└─ ${BOT_NAME}`,
+    menuChannelFooter(menuConfig)
   ].join('\n')
+
+  // 1) Rotating menu image first. Image failure must never block the list.
+  try {
+    const image = await withTimeout(menuHeaderImage(menuConfig), 12000, 'Menu image')
+    if (image) await withTimeout(socket.sendMessage(jid, { image, caption: `🩺 *${BOT_NAME}*` }), 15000, 'Menu image send')
+    console.log(`[MENU] Menu image sent chat=${jid}`)
+  } catch (error) {
+    console.log(`[MENU] Menu image failed chat=${jid} error=${describeSendError(error)}; sending long list only`)
+    logger.warn({ err: error, jid }, 'Menu image failed; sending long list only')
+  }
+
+  // 2) One long list message in the same chat (LID/PN addressing preserved).
+  const contextInfo = menuNewsletterContext(menuConfig)
+  const chunks = text.length > MENU_TEXT_LIMIT ? chunkText(text, MENU_TEXT_LIMIT) : [text]
   try {
     let result
-    const chunks = chunkText(text)
     for (let i = 0; i < chunks.length; i += 1) {
-      result = await socket.sendMessage(jid, { text: chunks[i] }, i === 0 && quoted ? { quoted } : {})
+      const content = { text: chunks[i] }
+      if (i === 0 && contextInfo) content.contextInfo = contextInfo
+      result = await socket.sendMessage(jid, content, i === 0 && quoted ? { quoted } : {})
     }
     menuReplyChats.set(jid, Date.now())
-    console.log(`[MENU] Plain menu sent chat=${jid} chunks=${chunks.length}`)
+    console.log(`[MENU] Long menu sent chat=${jid} chars=${text.length} messages=${chunks.length} channel=${contextInfo?.forwardedNewsletterMessageInfo?.newsletterJid || 'none'}`)
     return result
   } catch (error) {
-    console.log(`[MENU] Plain menu with quote failed chat=${jid} error=${describeSendError(error)}; retrying bare text`)
-    logger.warn({ err: error, jid }, 'Plain menu failed; retrying bare text')
+    // Channel context / quote rejected: retry the SAME text bare, once,
+    // still one message (footer quote remains at the end). No delete.
+    console.log(`[MENU] Long menu with channel context failed chat=${jid} error=${describeSendError(error)}; retrying bare text once`)
+    logger.warn({ err: error, jid }, 'Long menu failed; retrying bare text')
     let result
-    for (const chunk of chunkText(text)) result = await socket.sendMessage(jid, { text: chunk })
+    for (const chunk of chunks) result = await socket.sendMessage(jid, { text: chunk })
     menuReplyChats.set(jid, Date.now())
-    console.log(`[MENU] Bare plain menu sent chat=${jid}`)
+    console.log(`[MENU] Bare long menu sent chat=${jid} chars=${text.length} messages=${chunks.length}`)
     return result
   }
 }
 
 async function sendMenu(jid, requester, { forceText = false, quoted } = {}) {
-  const style = forceText ? 'number' : getMenuStyle()
-  console.log(`[MENU] Request chat=${jid} style=${style} buttonsCachedFailed=${Boolean(cachedButtonFailure(socket))}`)
-  if (!forceText && style !== 'number' && !cachedButtonFailure(socket)) {
-    try {
-      if (style === 'iphone') {
-        const menuConfig = loadMenu()
-        const total = Object.values(menuConfig.categories).reduce((sum, entries) => sum + (Array.isArray(entries) ? entries.length : 0), 0)
-        const text = iphoneMenu({ name: BOT_NAME, stats: liveMenuStats(menuConfig, requester, total) })
-        await withTimeout(sendButtons(socket, jid, {
-          text, image: await menuHeaderImage(menuConfig), footer: BOT_NAME,
-          list: { title: 'Select category', sectionTitle: 'Select Command Category', rows: menuCategoryRows(menuConfig) },
-          buttons: [
-            { id: `${commandPrefix}ping`, text: '⚡ Ping' },
-            { id: `${commandPrefix}owner`, text: '👑 Owner' }
-          ]
-        }, { quoted, noFallback: true }), 15000, 'iPhone menu')
-      } else if (style === 'buttons') {
-        await withTimeout(sendButtonMenu(jid, requester, quoted), 15000, 'Button menu')
-      } else if (style === 'list') {
-        await withTimeout(sendListMenu(jid, requester, quoted), 15000, 'List menu')
-      }
-      menuReplyChats.set(jid, Date.now())
-      console.log(`[MENU] Interactive/plain menu sent chat=${jid} style=${style}`)
-      return
-    } catch (error) {
-      // Exact cause in panel log; then guaranteed plain menu in same chat.
-      // No truncated photo caption, no fake quote/channel context in DM.
-      console.log(`[MENU] ${style} menu failed chat=${jid} error=${describeSendError(error)}; sending plain menu text`)
-      logger.warn({ err: error, jid, style }, 'Menu failed; sending plain menu text')
-    }
-  }
+  void forceText
+  console.log(`[MENU] Request chat=${jid} style=long-list`)
   return sendPlainMenuText(jid, requester, quoted)
 }
 
