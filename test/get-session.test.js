@@ -44,7 +44,7 @@ test('startup caption says YOUR BAYMAX IS ALIVE with details and session hint', 
   assert.match(caption, /Number:\* \+254700000001/)
   assert.match(caption, /Prefix:\* \./)
   assert.match(caption, /Mode:\* public/)
-  assert.match(caption, /Get Session/)
+  assert.match(caption, /Reply \*\.getsession\*/)
   assert.match(caption, /\.getsession/)
   assert.match(caption, /\.backup/)
   assert.match(caption, /\.menu/)
@@ -66,7 +66,8 @@ test('button click (id or label) routes to .getsession command', () => {
   assert.equal(getSessionCommandFor('.ping', '.'), '')
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.js'), 'utf8')
   assert.match(source, /getSessionCommandFor\(pressed, commandPrefix\)/)
-  assert.match(source, /buttons: startupButtons\(\)/)
+  assert.doesNotMatch(source, /buttons: startupButtons\(\)/)
+  assert.match(source, /Alive image failed/)
 })
 
 test('.getsession is registered alongside .backup', () => {

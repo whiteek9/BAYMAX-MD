@@ -48,8 +48,8 @@ module.exports = {
           await socket.chatModify({ pin: command === 'pinchat' }, jid)
           return reply(command === 'pinchat' ? '📌 Chat pinned.' : '📌 Chat unpinned.')
         case 'clearchat':
-          await socket.chatModify({ delete: true, lastMessages: last }, jid)
-          return socket.sendMessage(jid, { text: '🧹 Chat cleared on the bot\'s phone.' })
+          // Deleting is disabled so bot messages (menu/repo/alive) stay.
+          return socket.sendMessage(jid, { text: '🩺 Chat clearing is disabled — bot messages stay.' })
         case 'archivechat':
         case 'unarchivechat':
           await socket.chatModify({ archive: command === 'archivechat', lastMessages: last }, jid)

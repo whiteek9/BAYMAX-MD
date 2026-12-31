@@ -53,14 +53,15 @@ function menuContextForTest() {
     menuProfileText: () => 'profile', tiny: (t) => t, menuTreeText: () => 'tree',
     menuContext: () => ({}), categoryLabel: (c) => c,
     menuMediaFor: async () => ({ image: photo }),
-    sendButtons: async (socket, jid, opts) => calls.push({ jid, opts }),
+    sendButtons: async (socket, jid, opts) => calls.push({ jid, opts }), cachedButtonFailure: () => null,
+    describeSendError: (e) => e.message, chunkText: (t) => [t],
     socket: { sendMessage: async (jid, content) => calls.push({ jid, opts: content }) }
   } }
 }
 test('actual iPhone sendMenu path sends a photo with category picker, Ping and Owner', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
   const { calls, chats, photo, context } = menuContextForTest()
-  vm.runInNewContext(source.slice(source.indexOf('async function sendMenu('), source.indexOf('// Chats that recently got the menu')), context)
+  vm.runInNewContext(source.slice(source.indexOf('async function sendPlainMenuText('), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
   assert.equal(calls.length, 1)
   assert.equal(calls[0].opts.image, photo)
@@ -69,13 +70,13 @@ test('actual iPhone sendMenu path sends a photo with category picker, Ping and O
   assert.equal(calls[0].opts.buttons[1].id, '!owner')
   assert.ok(chats.has('test@s.whatsapp.net'))
 })
-test('iPhone menu falls back to the photo menu when buttons are rejected', async () => {
+test('iPhone menu falls back to plain menu text when buttons are rejected', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
   const { calls, context } = menuContextForTest()
   context.sendButtons = async () => { throw new Error('relay rejected') }
-  vm.runInNewContext(source.slice(source.indexOf('async function sendMenu('), source.indexOf('// Chats that recently got the menu')), context)
+  vm.runInNewContext(source.slice(source.indexOf('async function sendPlainMenuText('), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
-  assert.ok(calls.some((c) => c.opts.caption && c.opts.caption.includes('tree')), 'photo menu with command tree still sent')
+  assert.ok(calls.some((c) => c.opts.text && c.opts.text.includes('tree')), 'plain menu text with command tree still sent')
 })
 test('fresh or invalid settings default to iPhone; explicit saved styles remain intact', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
@@ -107,7 +108,8 @@ test('startup notice sends YOUR BAYMAX IS ALIVE to the deployer once per start',
   assert.ok(source.includes('sendStartupNotice().catch'))
   assert.ok(source.includes('const recipient = deployerJid()'))
   assert.ok(source.includes('startupNoticeSent'))
-  assert.ok(source.includes('buttons: startupButtons()'))
+  assert.ok(!source.includes('buttons: startupButtons()'))
+  assert.ok(source.includes('Reply *${prefix}getsession*') || source.includes('getsession'))
   assert.ok(source.includes('startupImageUrl()'))
 })
 test('unsupported interactive controls retain photo and all actionable choices', async () => {

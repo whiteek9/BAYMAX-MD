@@ -34,7 +34,7 @@ test('fetchValidatedImage rejects unsupported remote image', async () => {
 })
 
 test('startup notice and menu header validate images with text/local fallback', () => {
-  assert.match(indexSource, /Startup notice media\/button failed; sending text notice/)
+  assert.match(indexSource, /Alive image failed[\s\S]*sending text once/)
   assert.match(indexSource, /fetchValidatedImage\(imageUrl\)/)
   assert.match(indexSource, /isSupportedImageBuffer\(custom\)/)
 })

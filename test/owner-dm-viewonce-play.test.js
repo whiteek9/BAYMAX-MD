@@ -9,8 +9,8 @@ const play = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'play-engi
 test('owner DM: anti handlers guarded and owner exempt, ping/menu fallbacks', () => {
   assert.match(src, /!ownerOrSudo && await enforceAntiLinks/)
   assert.match(src, /Ping card failed/)
-  assert.match(src, /Menu failed; text fallback/)
-  assert.match(src, /caption = text\.length > 1000/)
+  assert.match(src, /Menu failed; bare text fallback/)
+  assert.match(src, /CAPTION_LIMIT|slice\(0, 1000\)/)
 })
 test('view-once auto-saves by default incl status to owners', () => {
   assert.match(src, /ANTI_VIEW_ONCE \|\| 'true'/)

@@ -19,8 +19,8 @@ const { createTtlCache, createMessageStore, createThrottle, createGroupCache, cr
 const { cleanNumber, createPairing, isLinked, numberProblem } = require('./lib/pairing')
 const { createSingleFlight, disposeSocket } = require('./lib/connection-guard')
 const { senderIds, pnForJid, rememberPair, rememberParticipants, isLid } = require('./lib/group-admin')
-const { extractButtonId, sendButtons, withAutoButtons, unwrap: unwrapContent } = require('./lib/buttons')
-const { startupImageUrl, startupCaption, startupButtons, getSessionCommandFor } = require('./lib/get-session')
+const { extractButtonId, sendButtons, withAutoButtons, unwrap: unwrapContent, describeSendError, isPermanentSendError, cachedButtonFailure, chunkText } = require('./lib/buttons')
+const { startupImageUrl, startupCaption, getSessionCommandFor } = require('./lib/get-session')
 const { resolveOwnJid, replyJidForMessage, lidPnPairs, baymaxDefaultsMigration, sendWithRetry } = require('./lib/dm-reliability')
 const { buildPingCard, buildPlanetCard } = require('./lib/ping-card')
 const { verifiedQuote, menuQuote, channelContext } = require('./lib/message-style')
@@ -966,6 +966,13 @@ function installConversationLogging() {
   const ownerSocket = socket
   const originalSendMessage = socket.sendMessage.bind(socket)
   socket.sendMessage = async (jid, content, options) => {
+    // Bot messages stay: never delete/revoke a message this bot sent
+    // (menu/repo/alive/loader placeholders included). Moderation deletes
+    // of other people's messages carry fromMe:false and still work.
+    if (content?.delete && content.delete.fromMe !== false) {
+      console.log(`[NO-DELETE] Blocked deleting own bot message chat=${jid} id=${content.delete.id || ''}`)
+      return { key: content.delete }
+    }
     {
       const text = content?.text || content?.caption || (content?.image ? '[image]' : content?.video ? '[video]' : content?.audio ? '[audio]' : content?.document ? '[document]' : '[message]')
       consoleChat.outgoing(BOT_NAME, text)
@@ -1156,25 +1163,28 @@ function menuProfileText(menuConfig, requester) {
 let startupNoticeSent = false
 let startupNoticeInFlight = null
 async function sendStartupNotice() {
-  // Once per bot start (not on every reconnect, which would spam the
-  // deployer): "YOUR BAYMAX IS ALIVE" image + Get Session button. Retried
-  // with backoff and only marked sent after a send actually succeeds — a
-  // notice fired at a half-ready socket used to be lost forever.
+  // Once per process. No native buttons: WhatsApp rejects them on this
+  // account with bad-request, and retrying that every reconnect produced
+  // repeating alive banners/logs. Image+caption first, text once if media
+  // fails; mark sent after ANY success; permanent errors latch off.
   if (startupNoticeSent) return true
   if (String(process.env.STARTUP_NOTICE || '').toLowerCase() === 'off') return false
   if (startupNoticeInFlight) return startupNoticeInFlight
   startupNoticeInFlight = (async () => {
-    const attempts = Math.max(1, Number(process.env.STARTUP_NOTICE_ATTEMPTS || 6))
-    const baseDelayMs = Math.max(250, Number(process.env.STARTUP_NOTICE_RETRY_MS || 5000))
+    const attempts = Math.max(1, Math.min(3, Number(process.env.STARTUP_NOTICE_ATTEMPTS || 3)))
+    const baseDelayMs = Math.max(1000, Number(process.env.STARTUP_NOTICE_RETRY_MS || 10000))
     const outcome = await sendWithRetry(async () => {
       if (!socket || !isReady || !socket.user?.id) throw new Error('socket not ready yet')
       const recipient = deployerJid()
       if (!recipient) throw new Error('deployer JID not known yet')
       const menuConfig = loadMenu()
-      const caption = startupCaption({ botName: BOT_NAME, recipient, prefix: commandPrefix, mode: getBotMode(), ownerName: menuConfig.ownerName, credits: menuConfig.credits })
+      const caption = startupCaption({ botName: BOT_NAME, recipient, prefix: commandPrefix, mode: getBotMode(), ownerName: menuConfig.ownerName, credits: menuConfig.credits }).slice(0, 1000)
       let image = null
       const imageUrl = startupImageUrl()
-      if (imageUrl) image = await fetchValidatedImage(imageUrl).catch(() => null)
+      if (imageUrl) image = await fetchValidatedImage(imageUrl).catch((error) => {
+        console.log(`[STARTUP] Alive image fetch failed error=${describeSendError(error)}; trying bundled image`)
+        return null
+      })
       if (!image) {
         for (const name of ['startup.jpeg', 'menu-1.jpeg']) {
           const local = path.join(__dirname, '..', 'assets', name)
@@ -1184,25 +1194,23 @@ async function sendStartupNotice() {
           }
         }
       }
-      try {
-        // sendButtons falls back to image+caption plain text (with the
-        // .getsession hint) when WhatsApp rejects interactive buttons.
-        await sendButtons(socket, recipient, {
-          text: caption,
-          footer: BOT_NAME,
-          ...(image ? { image } : {}),
-          buttons: startupButtons()
-        })
-      } catch (error) {
-        logger.warn({ err: error }, 'Startup notice media/button failed; sending text notice')
-        await socket.sendMessage(recipient, { text: caption })
+      if (image) {
+        try {
+          await socket.sendMessage(recipient, { image, caption })
+          return recipient
+        } catch (error) {
+          console.log(`[STARTUP] Alive image failed chat=${recipient} error=${describeSendError(error)}; sending text once`)
+          logger.warn({ err: error, recipient }, 'Startup notice image failed; sending text notice')
+        }
       }
+      await socket.sendMessage(recipient, { text: caption })
       return recipient
     }, {
       attempts,
       baseDelayMs,
+      shouldRetry: (error) => !isPermanentSendError(error),
       onFailure: (error, attempt) => {
-        console.log(`[STARTUP] Alive notice attempt ${attempt}/${attempts} failed: ${error?.message || error}`)
+        console.log(`[STARTUP] Alive notice attempt ${attempt}/${attempts} failed error=${describeSendError(error)}`)
         logger.warn({ err: error, attempt }, 'Startup notice attempt failed')
       }
     })
@@ -1211,8 +1219,12 @@ async function sendStartupNotice() {
       console.log(`[STARTUP] YOUR BAYMAX IS ALIVE notice sent to ${outcome.result} (attempt ${outcome.attempt})`)
       logger.info({ recipient: outcome.result, attempt: outcome.attempt }, 'Startup notice sent')
     } else {
-      console.log(`[STARTUP] Alive notice could not be sent after ${attempts} attempts: ${outcome.error?.message || outcome.error}. Send ${commandPrefix}getsession in your own DM to get your SESSION_ID.`)
-      logger.warn({ err: outcome.error }, 'Startup notice failed after retries')
+      // Latch even on permanent failure: reconnects must not loop banners.
+      // Transient exhaustion also latches for this process; .getsession hint
+      // is in the log and the deployer can request it manually.
+      startupNoticeSent = true
+      console.log(`[STARTUP] Alive notice not sent after ${outcome.attempt} attempt(s) error=${describeSendError(outcome.error)}. Send ${commandPrefix}getsession in your own DM to get your SESSION_ID.`)
+      logger.warn({ err: outcome.error }, 'Startup notice failed; not retrying this process')
     }
     return outcome.ok
   })().finally(() => { startupNoticeInFlight = null })
@@ -1352,8 +1364,7 @@ async function sendMenuStyleChoice(jid = ownDmJid(), { connected = false } = {})
         { id: `${commandPrefix}menu`, text: '👑 View active menu' },
         { id: `${commandPrefix}ping`, text: '🤖 System stats' }
       ],
-      contextInfo: menuContext()
-    }, { noFallback: true, quoted: verifiedQuote() }), 15000, 'Menu style picker')
+    }, { noFallback: true }), 15000, 'Menu style picker')
   } catch (error) {
     logger.warn({ err: error }, 'Style picker buttons failed; sending text picker')
     await socket.sendMessage(jid, { text: menuStyleChoiceText() })
@@ -1400,7 +1411,7 @@ async function menuHeaderImage(menuConfig) {
 }
 
 // Buttons style: one card with the picture, bot details and buttons, like a native app.
-async function sendButtonMenu(jid, requester) {
+async function sendButtonMenu(jid, requester, quoted) {
   await resolveMenuChannel()
   const menuConfig = loadMenu()
   const rows = menuCategoryRows(menuConfig)
@@ -1417,8 +1428,8 @@ async function sendButtonMenu(jid, requester) {
       { id: `${commandPrefix}menutext`, text: '📜 Full text list' },
       { url: menuChannelUrl(menuConfig), text: '📢 View channel' }
     ],
-    contextInfo: menuContext()
-  }, { noFallback: true, quoted: menuQuote('WhatsApp Business', BOT_NAME) })
+    ...(isGroup(jid) ? { contextInfo: menuContext() } : {})
+  }, { noFallback: true, quoted })
   menuReplyChats.set(jid, Date.now())
 }
 
@@ -1426,7 +1437,7 @@ async function sendButtonMenu(jid, requester) {
 // top, the Informação / ThankTo / Menu List tree as the body, a "See all options" pick-list
 // of this bot's categories underneath, and Menu / Info / Live games buttons in the row below.
 // The verified order-card quote and forwarded-channel header come from menuQuote/menuContext.
-async function sendListMenu(jid, requester) {
+async function sendListMenu(jid, requester, quoted) {
   await resolveMenuChannel()
   const menuConfig = loadMenu()
   const categories = Object.keys(menuConfig.categories)
@@ -1455,100 +1466,73 @@ async function sendListMenu(jid, requester) {
       { id: `${commandPrefix}botinfo`, text: 'ℹ️ Info' },
       { id: `${commandPrefix}blackjack`, text: '🎴 Live games' }
     ],
-    contextInfo: menuContext()
-  }, { noFallback: true, quoted: menuQuote('WhatsApp Business', BOT_NAME) })
+    ...(isGroup(jid) ? { contextInfo: menuContext() } : {})
+  }, { noFallback: true, quoted })
   menuReplyChats.set(jid, Date.now())
 }
 
 // One message: the menu picture, the short bot details, the category pick-list and the buttons.
 // The commands of a category are shown only after that category is picked.
-async function sendMenu(jid, requester, { forceText = false } = {}) {
-  if (!forceText && getMenuStyle() === 'iphone') {
-    try {
-      const menuConfig = loadMenu()
-      const total = Object.values(menuConfig.categories).reduce((sum, entries) => sum + (Array.isArray(entries) ? entries.length : 0), 0)
-      const text = iphoneMenu({ name: BOT_NAME, stats: liveMenuStats(menuConfig, requester, total) })
-      await withTimeout(sendButtons(socket, jid, {
-        text, image: await menuHeaderImage(menuConfig), footer: BOT_NAME,
-        list: { title: 'Select category', sectionTitle: 'Select Command Category', rows: menuCategoryRows(menuConfig) },
-        buttons: [
-          { id: `${commandPrefix}ping`, text: '⚡ Ping' },
-          { id: `${commandPrefix}owner`, text: '👑 Owner' }
-        ]
-      }, { quoted: menuQuote('WhatsApp Business', BOT_NAME) }), 15000, 'iPhone menu')
-      menuReplyChats.set(jid, Date.now())
-      return
-    } catch (error) {
-      // Buttons/list/number styles already fell back; iPhone (the default)
-      // threw, so .menu looked broken. Fall through to the photo menu.
-      logger.warn({ err: error }, 'iPhone menu failed; sending the photo menu instead')
-    }
-  }
-  if (!forceText && getMenuStyle() === 'buttons') {
-    try {
-      await withTimeout(sendButtonMenu(jid, requester), 15000, 'Button menu')
-      logger.info({ jid }, 'Button menu sent')
-      return
-    } catch (error) {
-      logger.warn({ err: error }, 'Button menu failed; sending the photo menu instead')
-    }
-  }
-  if (!forceText && getMenuStyle() === 'list') {
-    try {
-      await withTimeout(sendListMenu(jid, requester), 15000, 'List menu')
-      logger.info({ jid }, 'List menu sent')
-      return
-    } catch (error) {
-      logger.warn({ err: error }, 'List menu failed; sending the photo menu instead')
-    }
-  }
-  await resolveMenuChannel()
+async function sendPlainMenuText(jid, requester, quoted) {
   const menuConfig = loadMenu()
-  // Interactive button menus are silently hidden by many WhatsApp clients, so the menu is sent
-  // as a normal picture/video with the full command list in its caption. It always shows.
-  const sections = Object.keys(menuConfig.categories)
-    .filter((category) => Array.isArray(menuConfig.categories[category]) && menuConfig.categories[category].length)
-    .map((category, index) => {
-      const commands = menuConfig.categories[category].map((entry) => `│ ▫️ ${commandPrefix}${String(entry).trim().split(/\s+/)[0]}`)
-      return `╭─〔 *${index + 1}. ${categoryLabel(category).toUpperCase()}* 〕\n${commands.join('\n')}\n╰────────────`
-    })
-  const channel = menuChannelUrl(menuConfig)
-  const style = forceText ? 'number' : getMenuStyle()
-  const hint = style === 'number' ? '_Reply with a category number (for example 1) to open it._' : style === 'list' ? '_Open the list below to pick a category._' : '_Tap a button below to open a category._'
-  const text = `${menuProfileText(menuConfig, requester)}\n\n${tiny(hint.replace(/_/g, ''))}\n\n▢ ./${tiny('Commands')}\n└──\n${menuTreeText(menuConfig)}\n└─ ${BOT_NAME}Graphiq`
-  // The channel shows as a "View channel" header on the message instead of a raw link.
-  const ctx = menuContext()
+  const text = [
+    menuProfileText(menuConfig, requester), '',
+    `_Reply with a category number (for example 1), or send ${commandPrefix}allmenu._`, '',
+    `▢ ./${tiny('Commands')}`, '└──', menuTreeText(menuConfig), `└─ ${BOT_NAME}`
+  ].join('\n')
   try {
-    const media = await menuMediaFor(menuConfig)
-    const caption = text.length > 1000 ? text.slice(0, 990) + '…' : text; const content = media.video ? { video: media.video, caption, gifPlayback: false, contextInfo: ctx } : { image: media.image, caption, contextInfo: ctx }
-    await socket.sendMessage(jid, content, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
+    let result
+    const chunks = chunkText(text)
+    for (let i = 0; i < chunks.length; i += 1) {
+      result = await socket.sendMessage(jid, { text: chunks[i] }, i === 0 && quoted ? { quoted } : {})
+    }
+    menuReplyChats.set(jid, Date.now())
+    console.log(`[MENU] Plain menu sent chat=${jid} chunks=${chunks.length}`)
+    return result
   } catch (error) {
-    logger.warn({ err: error }, 'Menu media link failed; using the built-in menu picture')
+    console.log(`[MENU] Plain menu with quote failed chat=${jid} error=${describeSendError(error)}; retrying bare text`)
+    logger.warn({ err: error, jid }, 'Plain menu failed; retrying bare text')
+    let result
+    for (const chunk of chunkText(text)) result = await socket.sendMessage(jid, { text: chunk })
+    menuReplyChats.set(jid, Date.now())
+    console.log(`[MENU] Bare plain menu sent chat=${jid}`)
+    return result
+  }
+}
+
+async function sendMenu(jid, requester, { forceText = false, quoted } = {}) {
+  const style = forceText ? 'number' : getMenuStyle()
+  console.log(`[MENU] Request chat=${jid} style=${style} buttonsCachedFailed=${Boolean(cachedButtonFailure(socket))}`)
+  if (!forceText && style !== 'number' && !cachedButtonFailure(socket)) {
     try {
-      const fallback = readMenuImage(path.join(__dirname, '..', 'assets', 'menu-1.jpeg'))
-      await socket.sendMessage(jid, { image: fallback, caption: text.slice(0,1000), contextInfo: ctx }, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
-    } catch (fallbackError) {
-      logger.warn({ err: fallbackError }, 'Built-in menu picture failed; sending the menu as text')
-      await socket.sendMessage(jid, { text, contextInfo: ctx })
+      if (style === 'iphone') {
+        const menuConfig = loadMenu()
+        const total = Object.values(menuConfig.categories).reduce((sum, entries) => sum + (Array.isArray(entries) ? entries.length : 0), 0)
+        const text = iphoneMenu({ name: BOT_NAME, stats: liveMenuStats(menuConfig, requester, total) })
+        await withTimeout(sendButtons(socket, jid, {
+          text, image: await menuHeaderImage(menuConfig), footer: BOT_NAME,
+          list: { title: 'Select category', sectionTitle: 'Select Command Category', rows: menuCategoryRows(menuConfig) },
+          buttons: [
+            { id: `${commandPrefix}ping`, text: '⚡ Ping' },
+            { id: `${commandPrefix}owner`, text: '👑 Owner' }
+          ]
+        }, { quoted, noFallback: true }), 15000, 'iPhone menu')
+      } else if (style === 'buttons') {
+        await withTimeout(sendButtonMenu(jid, requester, quoted), 15000, 'Button menu')
+      } else if (style === 'list') {
+        await withTimeout(sendListMenu(jid, requester, quoted), 15000, 'List menu')
+      }
+      menuReplyChats.set(jid, Date.now())
+      console.log(`[MENU] Interactive/plain menu sent chat=${jid} style=${style}`)
+      return
+    } catch (error) {
+      // Exact cause in panel log; then guaranteed plain menu in same chat.
+      // No truncated photo caption, no fake quote/channel context in DM.
+      console.log(`[MENU] ${style} menu failed chat=${jid} error=${describeSendError(error)}; sending plain menu text`)
+      logger.warn({ err: error, jid, style }, 'Menu failed; sending plain menu text')
     }
   }
-  menuReplyChats.set(jid, Date.now())
-  if (style === 'number') return
-  // Second message: buttons or list, depending on the chosen style.
-  const rows = menuCategoryRows(menuConfig)
-  const extra = [
-    { url: channel, text: '📢 Channel' },
-    { id: `${commandPrefix}owner`, text: '👤 Owner' },
-    { id: `${commandPrefix}ping`, text: '🏓 Ping' }
-  ]
-  const opts = style === 'list'
-    ? { text: 'Open the list to pick a category, or reply with its number.', list: { title: 'Categories', rows }, contextInfo: ctx }
-    : { text: 'Tap a category, or reply with its number.', buttons: [...rows.map((row) => ({ id: row.id, text: row.title })), ...extra] }
-  try {
-    await sendButtons(socket, jid, opts, { noFallback: true })
-  } catch (error) {
-    logger.debug({ err: error }, 'Menu buttons could not be sent; number replies still work')
-  }
+  return sendPlainMenuText(jid, requester, quoted)
 }
 
 // Chats that recently got the menu, so a bare number reply opens that category (10 minutes).
@@ -1566,7 +1550,7 @@ function menuNumberCategory(jid, text) {
   return names[Number(match[1]) - 1] || null
 }
 
-async function sendCategory(jid, requested) {
+async function sendCategory(jid, requested, quoted) {
   const menuConfig = loadMenu()
   // Commands are lower-cased before they get here, so match the category name loosely.
   const category = Object.keys(menuConfig.categories).find((name) => name.toLowerCase() === String(requested).toLowerCase())
@@ -1591,8 +1575,8 @@ async function sendCategory(jid, requested) {
       { id: `${commandPrefix}botinfo`, text: 'ℹ️ Info' },
       { id: `${commandPrefix}blackjack`, text: '🎴 Live games' }
     ],
-    contextInfo: menuContext()
-  }, { quoted: menuQuote('WhatsApp Business', BOT_NAME) })
+    ...(isGroup(jid) ? { contextInfo: menuContext() } : {})
+  }, { quoted })
 }
 
 // ── Loading animations ─────────────────────────────────────────────
@@ -1616,49 +1600,25 @@ function animateMessage(jid, key, frame, { intervalMs = 4000, maxFrames = 4 } = 
 }
 
 function startCommandLoader(jid, quoted, command, plugin, { immediate = false } = {}) {
-  const isAi = AI_COMMAND_RE.test(command) || String(plugin?.category || '').toLowerCase() === 'ai'
-  let key = null
-  let anim = null
+  // Typing presence only. No loading placeholder message: placeholders were
+  // auto-deleted after the reply and users saw the menu appear then vanish.
+  // Bot messages stay — nothing here sends, edits or deletes a message.
+  void quoted; void command; void plugin; void immediate
   let done = false
   let typing = null
   let typingShown = false
-  let expiry = null
-  // Typing presence for every command, at most one fresh signal per chat every 10 seconds
-  // (the shared presence throttle), and never while WhatsApp is rate-limiting this number.
   if (!backgroundQuiet() && presenceThrottle.allow(jid)) {
     typingShown = true
     socket.sendPresenceUpdate('composing', jid).catch(() => {})
     typing = setInterval(() => { if (!backgroundQuiet()) socket.sendPresenceUpdate('composing', jid).catch(() => {}) }, 10000)
+    typing.unref?.()
   }
-  // The typing presence above is the instant feedback. The placeholder itself
-  // only appears if preparing takes a moment, so a fast menu stays one message
-  // instead of placeholder + menu + delete (extra traffic that invites throttling).
-  const delay = setTimeout(async () => {
-    if (done || backgroundQuiet()) return
-    const frame = (i) => loadingText({ command, botName: BOT_NAME, prefix: commandPrefix, frame: i, isAi })
-    try {
-      const sent = await socket.sendMessage(jid, { text: frame(0) }, { quoted })
-      key = sent?.key || null
-      if (done && key) { socket.sendMessage(jid, { delete: key }).catch(() => {}); return }
-      if (key) {
-        anim = animateMessage(jid, key, frame)
-        // A command that hangs forever must not leave a loading message behind.
-        expiry = setTimeout(() => { if (!done && key) socket.sendMessage(jid, { delete: key }).catch(() => {}) }, 30000)
-        expiry.unref?.()
-      }
-    } catch {}
-  }, immediate ? 350 : 500)
   return {
     async stop() {
       if (done) return
       done = true
-      clearTimeout(delay)
-      if (expiry) clearTimeout(expiry)
       if (typing) clearInterval(typing)
-      if (anim) anim.stop()
       if (typingShown) socket.sendPresenceUpdate('paused', jid).catch(() => {})
-      // Deleting the placeholder must not hold the chat queue hostage.
-      if (key) socket.sendMessage(jid, { delete: key }).catch(() => {})
     }
   }
 }
@@ -1769,13 +1729,13 @@ async function handleMessage(message) {
     setMenuStyle(style)
     menuStyleChoicePending = null
     await socket.sendMessage(jid, { text: `✅ Menu style set to *${MENU_STYLE_NAMES[style]}*.` })
-    await withMenuLoader(jid, message, 'menu', () => sendMenu(jid, requesterJid(message, jid)))
+    await withMenuLoader(jid, message, 'menu', () => sendMenu(jid, requesterJid(message, jid), { quoted: message }))
     return
   }
 
   const numberedCategory = menuNumberCategory(jid, text)
   if (numberedCategory && !(getBotMode() === 'private' && !isOwnerMessage(message, jid))) {
-    await withMenuLoader(jid, message, 'category:', () => sendCategory(jid, numberedCategory))
+    await withMenuLoader(jid, message, 'category:', () => sendCategory(jid, numberedCategory, message))
     return
   }
 
@@ -1834,7 +1794,7 @@ async function handleMessage(message) {
   }
 
   if (command.startsWith('category:')) {
-    await withMenuLoader(jid, message, command, () => sendCategory(jid, command.slice('category:'.length)))
+    await withMenuLoader(jid, message, command, () => sendCategory(jid, command.slice('category:'.length), message))
     return
   }
 
@@ -1928,8 +1888,8 @@ async function handleMessage(message) {
           { id: `${commandPrefix}ping`, text: '🤖 System stats' },
           { url: menuChannelUrl(menuConfig), text: '📢 View channel' }
         ],
-        contextInfo: menuContext()
-      }, { quoted: verifiedQuote() })
+        ...(isGroup(jid) ? { contextInfo: menuContext() } : {})
+      }, { quoted: message })
       break
     }
     case 'health':
@@ -1943,12 +1903,12 @@ async function handleMessage(message) {
     }
     case 'menu':
     case 'help':
-      try { await withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid))) }
-      catch (e) { logger.warn({err:e},'Menu failed; text fallback'); const mc=loadMenu(); const cats=Object.keys(mc.categories||{}); await sendButtons(socket,jid,{text:`🩺 *${BOT_NAME} MENU*\nOwner: Cyberdogg · Credits: Tylor White\n\n${cats.map((c,i)=>`${i+1}. ${categoryLabel(c)}`).join('\n')}\n\nReply a number or ${commandPrefix}allmenu`,buttons:[{id:`${commandPrefix}ping`,text:'🏓 Ping'},{id:`${commandPrefix}owner`,text:'👑 Owner'},{id:`${commandPrefix}allmenu`,text:'📜 All commands'}]}, {quoted:message}).catch(async()=>{ await socket.sendMessage(jid,{text:`🩺 *${BOT_NAME} MENU*\n${cats.map((c,i)=>`${i+1}. ${categoryLabel(c)}`).join('\n')}`},{quoted:message}) }); menuReplyChats.set(jid,Date.now()) }
+      try { await withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid), { quoted: message })) }
+      catch (e) { console.log(`[MENU] Menu handler failed chat=${jid} error=${describeSendError(e)}; sending bare category menu`); logger.warn({err:e,jid},'Menu failed; bare text fallback'); const mc=loadMenu(); const cats=Object.keys(mc.categories||{}); await socket.sendMessage(jid,{text:`🩺 *${BOT_NAME} MENU*\nOwner: Cyberdogg · Credits: Tylor White\n\n${cats.map((c,i)=>`${i+1}. ${categoryLabel(c)}`).join('\n')}\n\nReply a number or ${commandPrefix}allmenu`}); menuReplyChats.set(jid,Date.now()) }
       break
     case 'menutext':
     case 'allmenu':
-      await withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid), { forceText: true }))
+      await withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid), { forceText: true, quoted: message }))
       break
     case 'menustyle': {
       // Use the ownerOrSudo already computed for this message (it includes
@@ -1965,7 +1925,7 @@ async function handleMessage(message) {
         setMenuStyle(decision.style)
         menuStyleChoicePending = null
         await socket.sendMessage(jid, { text: `✅ Menu style set to *${MENU_STYLE_NAMES[decision.style]}*.` })
-        await withMenuLoader(jid, message, 'menu', () => sendMenu(jid, requesterJid(message, jid)))
+        await withMenuLoader(jid, message, 'menu', () => sendMenu(jid, requesterJid(message, jid), { quoted: message }))
       } else {
         await sendMenuStyleChoice(jid)
       }
@@ -2375,18 +2335,27 @@ async function connectToWhatsAppOnce() {
       // connection within a minute instead of waiting for silence windows.
       const openedSocket = currentSocket
       const openedAt = lastOpenAt
-      setTimeout(() => {
-        if (socket !== openedSocket || !isReady || lastMessageAt > openedAt) return
-        Promise.race([
-          Promise.resolve().then(() => openedSocket.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping' }] })),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('early probe timeout')), 10000))
-        ]).then(() => { if (socket === openedSocket) { probeFailures = 0; lastProbeOkAt = Date.now() } })
-          .catch((error) => {
-            if (socket !== openedSocket) return
-            logger.warn({ err: error }, 'Early post-connect probe failed; forcing fresh connection')
-            forceFreshConnection('Socket opened but did not answer the early health probe (half-initialised connection)')
-          })
-      }, Number(process.env.EARLY_PROBE_AFTER_MS || 45000)).unref?.()
+      const earlyProbe = (attempt = 1) => {
+        const delay = attempt === 1 ? Number(process.env.EARLY_PROBE_AFTER_MS || 45000) : Math.min(120000, 30000 * attempt)
+        setTimeout(() => {
+          if (socket !== openedSocket || !isReady || lastMessageAt > openedAt || lastInboundAt > openedAt) return
+          Promise.race([
+            Promise.resolve().then(() => openedSocket.query({ tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' }, content: [{ tag: 'ping' }] })),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('early probe timeout')), 10000))
+          ]).then(() => { if (socket === openedSocket) { probeFailures = 0; lastProbeOkAt = Date.now() } })
+            .catch((error) => {
+              if (socket !== openedSocket) return
+              // Baileys init queries can 500/408 while the socket is usable.
+              // Non-fatal: back off and re-probe; only a repeatedly silent
+              // socket (3 failures, no inbound at all) is replaced.
+              console.log(`[INIT] Early probe ${attempt}/3 failed error=${describeSendError(error)}; keeping socket, backing off`)
+              logger.warn({ err: error, attempt }, 'Early post-connect probe failed; non-fatal, backing off')
+              if (attempt < 3) earlyProbe(attempt + 1)
+              else forceFreshConnection('Socket opened but repeatedly did not answer health probes and delivered nothing (half-initialised connection)')
+            })
+        }, delay).unref?.()
+      }
+      earlyProbe()
       runConnectionAutomation().catch((error) => logger.warn({ err: error }, 'Connection automation failed'))
       sendStartupNotice().catch((error) => logger.warn({ err: error }, 'Startup notice failed'))
       try {

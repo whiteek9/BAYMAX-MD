@@ -118,7 +118,7 @@ function createRepoService(options = {}) {
     if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`
     const response = await fetchImpl(
       `https://api.github.com/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}`,
-      { headers, signal: AbortSignal.timeout(10000) }
+      { headers, signal: AbortSignal.timeout(Math.max(1000, Number(env.REPO_FETCH_TIMEOUT_MS || 5000))) }
     )
     if (!response.ok) {
       const error = new Error(`GitHub API returned HTTP ${response.status}`)

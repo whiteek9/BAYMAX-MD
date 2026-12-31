@@ -52,10 +52,10 @@ test('list style sends one catalog card with See all options and Menu/Info/Live 
     "text: '☰ Menu'",
     "text: 'ℹ️ Info'",
     "text: '🎴 Live games'",
-    "quoted: menuQuote('WhatsApp Business', BOT_NAME)",
-    'contextInfo: menuContext()'
+    'quoted }',
+    "isGroup(jid) ? { contextInfo: menuContext() }"
   ]) assert.ok(listMenu.includes(value), value)
-  assert.ok(source.includes("getMenuStyle() === 'list'"))
+  assert.ok(source.includes("style === 'list'"))
   // MENU.js bundled menu photos must survive loadMenu(), not be dropped on the floor.
   assert.ok(source.includes('menuLocalMedia: Array.isArray(menu.menuLocalMedia) ? menu.menuLocalMedia : []'))
 })
@@ -73,7 +73,7 @@ test('loading frames prepare the command list and live games, with typing for AI
   assert.ok(source.includes("presenceThrottle.allow(jid)"))
   assert.ok(source.includes("socket.sendPresenceUpdate('composing', jid)"))
   assert.ok(source.includes("socket.sendPresenceUpdate('paused', jid)"))
-  assert.ok(source.includes("withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid)))"))
+  assert.ok(source.includes("withMenuLoader(jid, message, command, () => sendMenu(jid, requesterJid(message, jid), { quoted: message }))"))
 })
 
 test('live blackjack card shows bet chips, prompt and score line', () => {

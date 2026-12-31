@@ -174,6 +174,10 @@ module.exports = {
         await socket.sendMessage(jid, { text: `Reply to the message you want deleted with ${prefix}${command}.` }, { quoted: message })
         return
       }
+      if (key.fromMe) {
+        await socket.sendMessage(jid, { text: '🩺 Bot messages stay — deleting my own messages is disabled.' }, { quoted: message })
+        return
+      }
       await socket.sendMessage(jid, { delete: key })
       return
     }

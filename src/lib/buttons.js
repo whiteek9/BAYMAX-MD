@@ -17,6 +17,56 @@ const MAX_QUICK_REPLIES = 3
 const LIST_SECTION_SIZE = 25
 const MAX_LIST_ROWS = 100
 const BODY_LIMIT = 4000
+const CAPTION_LIMIT = 1000
+const TEXT_CHUNK_LIMIT = 3500
+// WhatsApp on this account rejects native-flow buttons with bad-request.
+// Remember that per linked session so every .menu/.repo/alive does not pay
+// (and log) the same failed relay before falling back to plain text.
+const buttonFailures = new Map()
+const BUTTON_FAILURE_TTL_MS = Number(process.env.BUTTON_FAILURE_CACHE_MS || 6 * 60 * 60 * 1000)
+
+function describeSendError(error) {
+  const code = error?.output?.statusCode || error?.statusCode || error?.status || error?.code || ''
+  const message = String(error?.message || error || 'unknown error')
+  return code ? `${code}: ${message}` : message
+}
+function isPermanentSendError(error) {
+  const code = Number(error?.output?.statusCode || error?.statusCode || error?.status || 0)
+  const text = `${error?.code || ''} ${error?.message || error || ''}`.toLowerCase()
+  return code === 400 || code === 406 || /bad[- ]request|not[- ]acceptable|invalid (message|payload|jid|recipient)|recipient.*not.*found|no such user/.test(text)
+}
+function buttonCacheKey(socket) {
+  const id = String(socket?.user?.id || socket?.user?.lid || '').replace(/:\d+(?=@)/, '')
+  return id || socket
+}
+function cachedButtonFailure(socket) {
+  const key = buttonCacheKey(socket)
+  const hit = buttonFailures.get(key)
+  if (!hit) return null
+  if (BUTTON_FAILURE_TTL_MS > 0 && Date.now() - hit.at > BUTTON_FAILURE_TTL_MS) { buttonFailures.delete(key); return null }
+  return hit
+}
+function rememberButtonFailure(socket, error) {
+  if (!isPermanentSendError(error)) return false
+  buttonFailures.set(buttonCacheKey(socket), { at: Date.now(), error: describeSendError(error) })
+  while (buttonFailures.size > 100) buttonFailures.delete(buttonFailures.keys().next().value)
+  return true
+}
+function clearButtonFailureCache() { buttonFailures.clear() }
+function chunkText(text, limit = TEXT_CHUNK_LIMIT) {
+  const value = String(text || '')
+  if (value.length <= limit) return [value]
+  const chunks = []
+  let rest = value
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf('\n', limit)
+    if (cut < limit * 0.5) cut = limit
+    chunks.push(rest.slice(0, cut).trimEnd())
+    rest = rest.slice(cut).trimStart()
+  }
+  if (rest) chunks.push(rest)
+  return chunks
+}
 
 function buttonsEnabled() {
   return String(process.env.BUTTONS || 'on').toLowerCase() !== 'off'
@@ -166,31 +216,49 @@ function quotedContext(quoted) {
  *
  * Falls back to plain text when the buttons cannot be sent (unless noFallback is set).
  */
-async function sendButtons(socket, jid, opts = {}, { quoted, noFallback = false, plainSend } = {}) {
+async function sendButtons(socket, jid, opts = {}, { quoted, noFallback = false, plainSend, mediaTimeoutMs = 12000, relayTimeoutMs = 15000 } = {}) {
   const send = plainSend || socket.sendMessage.bind(socket)
-  const sendPlain = () => {
+  const sendBareText = async (body) => {
+    let result
+    for (const chunk of chunkText(body)) result = await send(jid, { text: chunk })
+    return result
+  }
+  const sendPlain = async () => {
     const body = fallbackText(opts)
     const extra = {}
     if (opts.mentions?.length) extra.mentions = opts.mentions
     if (opts.contextInfo) extra.contextInfo = opts.contextInfo
+    // Captions over WhatsApp's limit are a bad-request source. Long menus
+    // go as plain text chunks, never as a truncated image caption.
     let content = { text: body, ...extra }
-    if (opts.video) content = { video: opts.video, caption: body, ...extra }
-    else if (opts.image) content = { image: opts.image, caption: body, ...extra }
-    return send(jid, content, quoted ? { quoted } : {})
+    if (body.length <= CAPTION_LIMIT && opts.video) content = { video: opts.video, caption: body, ...extra }
+    else if (body.length <= CAPTION_LIMIT && opts.image) content = { image: opts.image, caption: body, ...extra }
+    try {
+      if (content.text && body.length > TEXT_CHUNK_LIMIT) return await sendBareText(body)
+      return await send(jid, content, quoted ? { quoted } : {})
+    } catch (error) {
+      // Fake quotes / channel context / media can be the bad-request cause.
+      // One bare-text retry in the same chat is the guaranteed fallback.
+      console.error(`[buttons] plain fallback failed chat=${jid} error=${describeSendError(error)}; retrying bare text`)
+      return sendBareText(body)
+    }
   }
 
   const native = buildNativeButtons(opts)
   if (!buttonsEnabled() || native.length === 0) return sendPlain()
+  const cached = cachedButtonFailure(socket)
+  if (cached) {
+    // Already proved bad-request for this session: plain immediately.
+    return sendPlain()
+  }
 
   try {
     const { generateWAMessageFromContent, prepareWAMessageMedia } = require('@whiskeysockets/baileys')
-    // A hung media upload must not hang the menu/game with it: time out and let
-    // the plain-text fallback below answer instead.
     const prepare = (content) => {
       let timer
       return Promise.race([
         prepareWAMessageMedia(content, { upload: socket.waUploadToServer }).finally(() => clearTimeout(timer)),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Media upload timed out')), 12000); timer.unref?.() })
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Media upload timed out')), mediaTimeoutMs); timer.unref?.() })
       ])
     }
     let header = { title: opts.title || '', hasMediaAttachment: false }
@@ -220,7 +288,6 @@ async function sendButtons(socket, jid, opts = {}, { quoted, noFallback = false,
         }
       }
     }, { userJid: socket.user?.id })
-    // Without these extra tags WhatsApp delivers the message but hides the buttons.
     const additionalNodes = [{
       tag: 'biz',
       attrs: {},
@@ -231,11 +298,18 @@ async function sendButtons(socket, jid, opts = {}, { quoted, noFallback = false,
       }]
     }]
     if (!String(jid).endsWith('@g.us')) additionalNodes.push({ tag: 'bot', attrs: { biz_bot: '1' } })
-    await socket.relayMessage(jid, built.message, { messageId: built.key.id, additionalNodes })
+    let relayTimer
+    await Promise.race([
+      socket.relayMessage(jid, built.message, { messageId: built.key.id, additionalNodes }).finally(() => clearTimeout(relayTimer)),
+      new Promise((_, reject) => { relayTimer = setTimeout(() => reject(new Error('Button relay timed out')), relayTimeoutMs); relayTimer.unref?.() })
+    ])
     return built
   } catch (error) {
-    if (noFallback) throw error
-    console.error('[buttons] could not send buttons, using plain text:', error?.message || error)
+    const permanent = rememberButtonFailure(socket, error)
+    console.error(`[buttons] could not send buttons chat=${jid} permanent=${permanent} error=${describeSendError(error)}; using plain text`)
+    if (noFallback && !permanent) throw error
+    // Permanent bad-request: deliver plain here even for noFallback callers,
+    // so .menu never depends on a second fragile photo/button attempt.
     return sendPlain()
   }
 }
@@ -384,5 +458,11 @@ module.exports = {
   fallbackText,
   optionsFromUsage,
   sendButtons,
-  withAutoButtons
+  withAutoButtons,
+  describeSendError,
+  isPermanentSendError,
+  cachedButtonFailure,
+  clearButtonFailureCache,
+  chunkText,
+  CAPTION_LIMIT
 }

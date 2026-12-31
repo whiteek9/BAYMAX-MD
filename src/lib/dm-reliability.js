@@ -102,20 +102,23 @@ function baymaxDefaultsMigration(settings = {}, access = {}) {
 // Bounded retry for the startup notice: only reports success after a send
 // actually succeeded, so a notice lost to a half-ready socket is retried
 // instead of being marked sent forever.
-async function sendWithRetry(send, { attempts = 5, baseDelayMs = 5000, sleep, onFailure } = {}) {
+async function sendWithRetry(send, { attempts = 5, baseDelayMs = 5000, sleep, onFailure, shouldRetry } = {}) {
   const wait = sleep || ((ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref?.() }))
   let lastError
+  let attemptsMade = 0
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const result = await send(attempt)
       return { ok: true, attempt, result }
     } catch (error) {
+      attemptsMade = attempt
       lastError = error
       if (typeof onFailure === 'function') onFailure(error, attempt)
-      if (attempt < attempts) await wait(baseDelayMs * attempt)
+      if (attempt >= attempts || (typeof shouldRetry === 'function' && !shouldRetry(error, attempt))) break
+      await wait(baseDelayMs * attempt)
     }
   }
-  return { ok: false, attempt: attempts, error: lastError }
+  return { ok: false, attempt: attemptsMade, error: lastError }
 }
 
 module.exports = {

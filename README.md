@@ -10,7 +10,7 @@ Multi-session WhatsApp bot hosted via Telegram — full-featured BAYMAX MD bot.
 - **Menu images:** rotation in `MENU.js` (`menuMedia`) + bundled `assets/menu-1..4.jpeg`; override with `MENU_IMAGE_URL` / `.setmenuimage`. `.repo` banner: `REPO_IMAGE_URL`.
 - **Repo:** `.repo` defaults to https://github.com/whiteek9/BAYMAX-MD
 - **DMs work everywhere by default:** public mode, anti-DM off, no maintenance/cooldown. A one-time migration resets private/anti-DM settings copied from older sessions (owner can re-enable with `.mode private` / `.antidm on`; `.mode public` / `.antidm off` restore). Anyone can send `.dmtest` in DM to verify. LID-addressed DMs are answered on the sender's phone-number JID when known.
-- **Startup:** on connect (with bounded retries, logged as `[STARTUP]`) the deployer gets the `STARTUP_IMAGE_URL` image (default https://files.catbox.moe/jczhaw.jpeg) with “YOUR BAYMAX IS ALIVE” and a **Get Session** button. Tapping it (or `.getsession` / `.backup`) sends the portable SESSION_ID only to the deployer's own DM — never in a group and not to other owners.
+- **Startup:** on connect (with bounded retries, logged as `[STARTUP]`) the deployer gets the `STARTUP_IMAGE_URL` image (default https://files.catbox.moe/jczhaw.jpeg) with “YOUR BAYMAX IS ALIVE” and a reply-`.getsession` hint (no native buttons — WhatsApp rejects them with bad-request on some accounts). Sending `.getsession` / `.backup` sends the portable SESSION_ID only to the deployer's own DM — never in a group and not to other owners.
 
 ---
 ## Updated menu artwork and panel startup

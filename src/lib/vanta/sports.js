@@ -324,14 +324,11 @@ async function handleSports(sock, from, cmd, msg, extra) {
         }
         const text = `┏▣ ◈ *${titles[type] || `${name} ${type.toUpperCase()}`}* ◈\n${body}\n┗▣`
 
-        try { await sock.sendMessage(from, { delete: wait.key }) } catch {}
-        await sock.sendMessage(from, { text }, { quoted: msg })
+        try { await sock.sendMessage(from, { text, edit: wait.key }) } catch { await sock.sendMessage(from, { text }, { quoted: msg }) }
 
     } catch (err) {
-        try { await sock.sendMessage(from, { delete: wait.key }) } catch {}
-        await sock.sendMessage(from, {
-            text: `❌ *${name} ${type} unavailable*\n\n💡 No data right now from ESPN or TheSportsDB. Try again shortly.`
-        }, { quoted: msg })
+        const failureText = `❌ *${name} ${type} unavailable*\n\n💡 No data right now from ESPN or TheSportsDB. Try again shortly.`
+        try { await sock.sendMessage(from, { text: failureText, edit: wait.key }) } catch { await sock.sendMessage(from, { text: failureText }, { quoted: msg }) }
     }
 }
 

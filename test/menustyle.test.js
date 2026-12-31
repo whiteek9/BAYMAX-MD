@@ -45,6 +45,6 @@ test('index wires menustyle through computed owner context with a deny reply', (
   assert.match(source, /isOwnerMessage\(await messageForCommands\(message, jid\), jid\)/)
   // Picker and iPhone menu cannot hang or throw without a fallback.
   assert.match(source, /'Menu style picker'\)/)
-  assert.match(source, /iPhone menu failed; sending the photo menu instead/)
+  assert.match(source, /sending plain menu text/)
   assert.match(source, /Style picker buttons failed; sending text picker/)
 })
