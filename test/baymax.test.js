@@ -48,6 +48,7 @@ test('BAYMAX branding and menu images wired', () => {
   assert.equal(menu.ownerName, 'Cyberdogg')
   assert.equal(menu.credits, 'Tylor White')
   assert.deepEqual(menu.menuMedia, [
+    'https://files.catbox.moe/gux10e.jpg',
     'https://files.catbox.moe/jtiunz.jpg',
     'https://files.catbox.moe/5b4ibi.jpeg',
     'https://files.catbox.moe/7dkmsv.jpg',

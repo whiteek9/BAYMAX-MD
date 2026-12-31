@@ -107,7 +107,7 @@ const BOT_NAME = process.env.BOT_NAME || 'BAYMAX MD'
 const OWNER_NUMBERS = resolveOwnerNumbers(process.env.OWNER_NUMBER)
 const OWNER_NUMBER = OWNER_NUMBERS.join(',')
 const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || '').replace(/[^0-9]/g, '')
-const MENU_IMAGE_URL = process.env.MENU_IMAGE_URL || 'https://files.catbox.moe/jtiunz.jpg'
+const MENU_IMAGE_URL = process.env.MENU_IMAGE_URL || 'https://files.catbox.moe/gux10e.jpg'
 const UNKNOWN_COMMAND_GIF_URL = process.env.UNKNOWN_COMMAND_GIF_URL || 'https://files.catbox.moe/syqxkg.gif'
 const AUTO_FOLLOW_CHANNEL_JID = process.env.AUTO_FOLLOW_CHANNEL_JID || ''
 const AUTO_FOLLOW_CHANNEL_URL = process.env.AUTO_FOLLOW_CHANNEL_URL || ''
@@ -1291,8 +1291,11 @@ async function menuMediaFor(menuConfig) {
   // default rotation: owner's linked photos + bundled photos together.
   const pool = savedPool.length ? savedPool : (singleImage ? [singleImage] : defaultPool)
   if (pool.length) {
-    const index = Number.isInteger(settings.menuRotationIndex) ? settings.menuRotationIndex : 0
+    const poolKey = pool.map((entry) => entry.url || entry.file).join('|')
+    const poolChanged = settings.menuPoolKey !== poolKey
+    const index = poolChanged ? 0 : (Number.isInteger(settings.menuRotationIndex) ? settings.menuRotationIndex : 0)
     const selected = pool[((index % pool.length) + pool.length) % pool.length]
+    settings.menuPoolKey = poolKey
     settings.menuRotationIndex = (index + 1) % pool.length
     saveSettings(settings)
     if (selected.file) return { image: readMenuImage(selected.file) }
@@ -1405,22 +1408,41 @@ function menuContext(menuConfig) {
   return channelContext({ channelJid: jid, channelName: resolvedChannel?.name || menuConfig?.channelName || BOT_NAME })
 }
 
-// The picture used on top of button menus: configured link first, then the built-in picture.
-async function menuHeaderImage(menuConfig) {
-  // The bot's own picture in assets/menu-1.jpeg is used first: no internet lookup needed.
+function bundledMenuImage() {
+  const file = path.join(__dirname, '..', 'assets', 'menu-1.jpeg')
+  const buffer = readMenuImage(file)
+  return isSupportedImageBuffer(buffer) ? buffer : null
+}
+
+// The picture used on top of menus: configured/default link first (fetched
+// and validated), then the bundled picture. Source is reported so logs show
+// exactly which image was used or why the fallback fired.
+async function menuHeaderImageWithSource(menuConfig) {
   const customMenu = dataPath('menu-custom.jpeg')
   if (fs.existsSync(customMenu)) {
     const custom = readMenuImage(customMenu)
-    if (isSupportedImageBuffer(custom)) return custom
+    if (isSupportedImageBuffer(custom)) return { image: custom, source: 'custom:menu-custom.jpeg' }
   }
+  let wanted = ''
   try {
     const media = await menuMediaFor(menuConfig)
-    if (Buffer.isBuffer(media.image) && isSupportedImageBuffer(media.image)) return media.image
-    if (media.image?.url) return await fetchValidatedImage(media.image.url)
+    if (Buffer.isBuffer(media.image) && isSupportedImageBuffer(media.image)) return { image: media.image, source: 'bundled-rotation' }
+    if (media.image?.url) {
+      wanted = media.image.url
+      return { image: await fetchValidatedImage(wanted), source: wanted }
+    }
+    if (media.video?.url) wanted = media.video.url
   } catch (error) {
-    logger.debug({ err: error }, 'Menu picture link failed; using the built-in picture')
+    console.log(`[MENU] Menu image fetch failed source=${wanted || 'rotation'} error=${describeSendError(error)}; using bundled assets/menu-1.jpeg`)
+    logger.warn({ err: error, source: wanted }, 'Menu image fetch failed; using bundled picture')
   }
-  return readMenuImage(path.join(__dirname, '..', 'assets', 'menu-1.jpeg'))
+  const bundled = bundledMenuImage()
+  if (bundled) return { image: bundled, source: 'bundled:assets/menu-1.jpeg' }
+  throw new Error('No menu image available (fetch failed and bundled assets/menu-1.jpeg missing/unsupported)')
+}
+
+async function menuHeaderImage(menuConfig) {
+  return (await menuHeaderImageWithSource(menuConfig)).image
 }
 
 // Buttons style: one card with the picture, bot details and buttons, like a native app.
@@ -1529,11 +1551,23 @@ async function sendPlainMenuText(jid, requester, quoted) {
     menuChannelFooter(menuConfig)
   ].join('\n')
 
-  // 1) Rotating menu image first. Image failure must never block the list.
+  // 1) Menu image first (default https://files.catbox.moe/gux10e.jpg via
+  // MENU.js rotation). Fetch failure already falls back to the bundled
+  // picture in menuHeaderImageWithSource; a send failure retries bundled
+  // once. Image failure must never block the list.
   try {
-    const image = await withTimeout(menuHeaderImage(menuConfig), 12000, 'Menu image')
-    if (image) await withTimeout(socket.sendMessage(jid, { image, caption: `🩺 *${BOT_NAME}*` }), 15000, 'Menu image send')
-    console.log(`[MENU] Menu image sent chat=${jid}`)
+    const { image, source } = await withTimeout(menuHeaderImageWithSource(menuConfig), 12000, 'Menu image')
+    try {
+      await withTimeout(socket.sendMessage(jid, { image, caption: `🩺 *${BOT_NAME}*` }), 15000, 'Menu image send')
+      console.log(`[MENU] Menu image sent chat=${jid} source=${source}`)
+    } catch (sendError) {
+      console.log(`[MENU] Menu image send failed chat=${jid} source=${source} error=${describeSendError(sendError)}; retrying bundled assets/menu-1.jpeg`)
+      logger.warn({ err: sendError, jid, source }, 'Menu image send failed; retrying bundled picture')
+      const bundled = bundledMenuImage()
+      if (!bundled || bundled === image) throw sendError
+      await withTimeout(socket.sendMessage(jid, { image: bundled, caption: `🩺 *${BOT_NAME}*` }), 15000, 'Menu image bundled send')
+      console.log(`[MENU] Menu image sent chat=${jid} source=bundled:assets/menu-1.jpeg (fallback)`)
+    }
   } catch (error) {
     console.log(`[MENU] Menu image failed chat=${jid} error=${describeSendError(error)}; sending long list only`)
     logger.warn({ err: error, jid }, 'Menu image failed; sending long list only')

@@ -58,6 +58,8 @@ function menuContext({ sendButtonsImpl, sendMessageImpl, treeText } = {}) {
     liveMenuStats: () => ({}),
     iphoneMenu: () => 'iphone menu',
     menuHeaderImage: async () => Buffer.from('menu-photo'),
+    menuHeaderImageWithSource: async () => ({ image: Buffer.from('menu-photo'), source: 'https://files.catbox.moe/gux10e.jpg' }),
+    bundledMenuImage: () => Buffer.from('bundled-menu-1'),
     AUTO_FOLLOW_CHANNEL_JID: '',
     AUTO_FOLLOW_CHANNELS: ['120363401194818136@newsletter', '120363414106998202@newsletter'],
     resolvedChannel: null,
@@ -120,7 +122,7 @@ test('DM .menu channel-context/quote rejection retries bare same long text once'
 
 test('DM .menu image failure still sends the one long list', async () => {
   const { context, calls } = menuContext({})
-  context.menuHeaderImage = async () => { throw badRequest() }
+  context.menuHeaderImageWithSource = async () => { throw badRequest() }
   await context.sendMenu('111@lid', '111@lid', {})
   assert.equal(calls.length, 1)
   assert.match(calls[0].content.text, /View Channel/)

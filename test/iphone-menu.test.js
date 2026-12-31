@@ -46,7 +46,10 @@ function menuContextForTest() {
     menuQuote: () => undefined, getMenuStyle: () => 'iphone', loadMenu: () => ({ categories: { tools: ['ping'] }, ownerName: 'Cyberdogg', credits: 'Tylor White', channelName: 'BAYMAX MD', channelUrl: '', channelJid: '' }),
     liveMenuStats: () => collectMenuStats(input), iphoneMenu, BOT_NAME: 'BAYMAX MD', commandPrefix: '!',
     menuCategoryRows: () => [{ id: '!category:tools', title: 'Tools' }],
-    menuHeaderImage: async () => photo, menuReplyChats: chats,
+    menuHeaderImage: async () => photo,
+    menuHeaderImageWithSource: async () => ({ image: photo, source: 'https://files.catbox.moe/gux10e.jpg' }),
+    bundledMenuImage: () => Buffer.from('bundled-menu-1'),
+    menuReplyChats: chats,
     logger: { warn() {}, info() {}, debug() {}, error() {} },
     withTimeout: (promise) => promise,
     resolveMenuChannel: async () => null, menuChannelUrl: () => 'https://whatsapp.com/channel/test',
@@ -95,7 +98,8 @@ test('linked menu photos rotate together with the bundled photos, custom keeps p
   const context = { fs, path, __dirname: path.join(__dirname, '../src'), dataPath: () => custom ? path.join(__dirname, '../assets/menu-3.jpeg') : '/nonexistent-custom-menu', readMenuImage: (f) => fs.readFileSync(f), loadSettings: () => settings, saveSettings: (s) => Object.assign(settings, s) }
   vm.runInNewContext(source.slice(source.indexOf('async function menuMediaFor('), source.indexOf('// iPhone is appearance only')), context)
   // The four owner-linked photos first, then the four bundled photos, wrapping.
-  assert.equal(config.menuMedia.length, 4)
+  assert.equal(config.menuMedia.length, 5)
+  assert.equal(config.menuMedia[0], 'https://files.catbox.moe/gux10e.jpg', 'default menu image first')
   for (const url of config.menuMedia) assert.equal((await context.menuMediaFor(config)).image.url, url)
   for (let i = 0; i < 4; i++) assert.deepEqual((await context.menuMediaFor(config)).image, photos[i])
   assert.equal((await context.menuMediaFor(config)).image.url, config.menuMedia[0])
@@ -169,4 +173,20 @@ test('single and multi convenience launch commands pass through the supervisor',
     assert.equal(env.BOT_MODE, mode)
     assert.deepEqual(calls, ['./start'])
   }
+})
+
+test('sendMenu retries bundled menu image when default image send fails', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
+  const { calls, context, photo } = menuContextForTest()
+  let imageAttempts = 0
+  context.socket = { sendMessage: async (jid, content) => {
+    if (content.image) { imageAttempts += 1; if (imageAttempts === 1) throw new Error('bad-request'); }
+    calls.push({ jid, opts: content })
+  } }
+  vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
+  await context.sendMenu('test@s.whatsapp.net', 'Tester')
+  assert.equal(imageAttempts, 2, 'default image then bundled fallback')
+  assert.deepEqual(calls[0].opts.image, Buffer.from('bundled-menu-1'))
+  assert.ok(calls.some((c) => c.opts.text && c.opts.text.includes('tree')), 'long list still sent')
+  assert.ok(source.includes("MENU_IMAGE_URL = process.env.MENU_IMAGE_URL || 'https://files.catbox.moe/gux10e.jpg'"))
 })
