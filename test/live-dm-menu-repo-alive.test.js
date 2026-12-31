@@ -63,9 +63,9 @@ function menuContext({ sendButtonsImpl, sendMessageImpl, treeText } = {}) {
     AUTO_FOLLOW_CHANNEL_JID: '',
     AUTO_FOLLOW_CHANNELS: ['120363401194818136@newsletter', '120363414106998202@newsletter'],
     resolvedChannel: null,
-    menuChannelUrl: () => '',
+    menuChannelUrl: () => 'https://whatsapp.com/channel/0029Vb7eSHf42Dcmdd3XA326',
     resolveMenuChannel: async () => null,
-    BOT_NAME: 'BAYMAX MD', commandPrefix: '.',
+    BOT_NAME: 'BAYMAX MD', commandPrefix: '.', MENU_IMAGE_URL: 'https://files.catbox.moe/gux10e.jpg',
     menuCategoryRows: () => [{ id: '.category:tools', title: 'Tools' }],
     withTimeout: (p) => p,
     menuReplyChats: new Map(),
@@ -84,48 +84,50 @@ function menuContext({ sendButtonsImpl, sendMessageImpl, treeText } = {}) {
   return { context, calls }
 }
 
-test('DM/group .menu: image first, then ONE long list ending with channel quote + View Channel context', async () => {
+test('DM/group .menu: ONE linked entity with large thumbnail, full list, channel quote + View Channel context', async () => {
   const longTree = Array.from({ length: 400 }, (_, i) => `├─ .command${i}`).join('\n') // >3500 chars: old code segmented this
   for (const jid of ['111222333@lid', '254711111111@s.whatsapp.net', '120363000000000000@g.us']) {
     const { context, calls } = menuContext({ treeText: longTree })
     const quoted = { key: { id: 'q1', remoteJid: jid }, message: { conversation: '.menu' } }
     await context.sendMenu(jid, jid, { quoted })
-    assert.equal(calls.length, 2, `${jid}: image + one text only, no segments`)
-    assert.ok(calls.every((c) => c.jid === jid), 'reply stays on incoming LID/PN/group addressing')
-    assert.ok(Buffer.isBuffer(calls[0].content.image), 'rotating menu image first')
-    assert.ok((calls[0].content.caption || '').length <= 30, 'short image caption')
-    const text = calls[1].content.text
-    assert.ok(text.length > 3500 && text.includes('.command399'), 'full long list in one message')
+    assert.equal(calls.length, 1, `${jid}: exactly one linked send, no separate image/text entities`)
+    assert.equal(calls[0].jid, jid, 'reply stays on incoming LID/PN/group addressing')
+    assert.ok(!calls[0].content.image && !calls[0].content.caption, 'no separate image message')
+    const text = calls[0].content.text
+    assert.ok(text.length > 3500 && text.includes('.command399'), 'full long list together in one message')
     assert.ok(text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'), 'channel quote/footer at the very end')
     assert.match(text, /> 📢 \*View Channel\*/)
-    assert.equal(calls[1].content.contextInfo.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
-    assert.equal(calls[1].content.contextInfo.forwardedNewsletterMessageInfo.newsletterName, 'BAYMAX MD')
-    assert.ok(calls.every((c) => !c.content.delete), 'no auto-delete')
+    const ctx = calls[0].content.contextInfo
+    assert.equal(ctx.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
+    assert.equal(ctx.forwardedNewsletterMessageInfo.newsletterName, 'BAYMAX MD')
+    assert.equal(ctx.externalAdReply.title, 'BAYMAX MD')
+    assert.equal(ctx.externalAdReply.body, 'Owner: Cyberdogg • Credits: Tylor White')
+    assert.equal(ctx.externalAdReply.thumbnailUrl, 'https://files.catbox.moe/gux10e.jpg')
+    assert.equal(ctx.externalAdReply.renderLargerThumbnail, true)
+    assert.equal(ctx.externalAdReply.mediaType, 1)
+    assert.equal(ctx.externalAdReply.sourceUrl, 'https://whatsapp.com/channel/0029Vb7eSHf42Dcmdd3XA326')
+    assert.equal(ctx.externalAdReply.mediaUrl, 'https://whatsapp.com/channel/0029Vb7eSHf42Dcmdd3XA326')
+    assert.ok(!calls[0].content.delete, 'no auto-delete')
   }
 })
 
-test('DM .menu channel-context/quote rejection retries bare same long text once', async () => {
+test('DM .menu linked-context/quote rejection retries bare same long text once', async () => {
   const calls = []
+  let attempts = 0
   const { context } = menuContext({
     sendMessageImpl: async (jid, content, options = {}) => {
+      attempts += 1
       if (content.contextInfo || options.quoted) throw badRequest()
       calls.push({ jid, content }); return { key: { id: 'm' } }
     }
   })
   await context.sendMenu('111@lid', '111@lid', { quoted: { key: { id: 'q', remoteJid: '111@lid' }, message: { conversation: '.menu' } } })
-  assert.equal(calls.length, 2, 'image + one bare text')
-  assert.equal(calls[1].jid, '111@lid')
-  assert.ok(!calls[1].content.contextInfo)
-  assert.match(calls[1].content.text, /tree \.ping \.repo/)
-  assert.ok(calls[1].content.text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'))
-})
-
-test('DM .menu image failure still sends the one long list', async () => {
-  const { context, calls } = menuContext({})
-  context.menuHeaderImageWithSource = async () => { throw badRequest() }
-  await context.sendMenu('111@lid', '111@lid', {})
-  assert.equal(calls.length, 1)
-  assert.match(calls[0].content.text, /View Channel/)
+  assert.equal(attempts, 2, 'linked attempt + one bare retry')
+  assert.equal(calls.length, 1, 'one delivered bare text, no separate image')
+  assert.equal(calls[0].jid, '111@lid')
+  assert.ok(!calls[0].content.contextInfo && !calls[0].content.image)
+  assert.match(calls[0].content.text, /tree \.ping \.repo/)
+  assert.ok(calls[0].content.text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'))
 })
 
 test('alive caption says reply .getsession and permanent errors do not retry', async () => {
@@ -199,6 +201,6 @@ test('menu is never deleted: loader sends no placeholder/delete and own-delete g
   assert.match(source, /if \(message\?\.key\?\.fromMe\) return\n  antiDeleteCache\.remember/)
   const { context, calls } = menuContext({})
   await context.sendMenu('111@lid', '111@lid', { quoted: { key: { id: 'q', remoteJid: '111@lid' }, message: { conversation: '.menu' } } })
-  assert.equal(calls.length, 2, 'image + one long list')
+  assert.equal(calls.length, 1, 'one linked long list')
   assert.ok(calls.every((c) => !c.content.delete), 'no delete call after menu')
 })

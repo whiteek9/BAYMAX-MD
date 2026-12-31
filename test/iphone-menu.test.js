@@ -44,7 +44,7 @@ function menuContextForTest() {
   const calls = [], chats = new Map(), photo = Buffer.from('test-photo')
   return { calls, chats, photo, context: { process: { env: {} },
     menuQuote: () => undefined, getMenuStyle: () => 'iphone', loadMenu: () => ({ categories: { tools: ['ping'] }, ownerName: 'Cyberdogg', credits: 'Tylor White', channelName: 'BAYMAX MD', channelUrl: '', channelJid: '' }),
-    liveMenuStats: () => collectMenuStats(input), iphoneMenu, BOT_NAME: 'BAYMAX MD', commandPrefix: '!',
+    liveMenuStats: () => collectMenuStats(input), iphoneMenu, BOT_NAME: 'BAYMAX MD', commandPrefix: '!', MENU_IMAGE_URL: 'https://files.catbox.moe/gux10e.jpg',
     menuCategoryRows: () => [{ id: '!category:tools', title: 'Tools' }],
     menuHeaderImage: async () => photo,
     menuHeaderImageWithSource: async () => ({ image: photo, source: 'https://files.catbox.moe/gux10e.jpg' }),
@@ -62,25 +62,34 @@ function menuContextForTest() {
     socket: { sendMessage: async (jid, content) => calls.push({ jid, opts: content }) }
   } }
 }
-test('sendMenu sends menu image then one long list with View Channel footer (all styles)', async () => {
+test('sendMenu sends ONE linked entity: large thumbnail + long list + View Channel footer (all styles)', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
-  const { calls, chats, photo, context } = menuContextForTest()
+  const { calls, chats, context } = menuContextForTest()
   vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
-  assert.equal(calls.length, 2, 'image + one text, no segments/buttons')
-  assert.equal(calls[0].opts.image, photo)
-  assert.match(calls[1].opts.text, /tree/)
-  assert.ok(calls[1].opts.text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'))
-  assert.equal(calls[1].opts.contextInfo.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
+  assert.equal(calls.length, 1, 'exactly one send, no separate image/text entities')
+  assert.ok(!calls[0].opts.image && !calls[0].opts.caption, 'no separate image message')
+  assert.match(calls[0].opts.text, /tree/)
+  assert.ok(calls[0].opts.text.endsWith('> 👑 Owner: Cyberdogg • Credits: Tylor White'))
+  assert.equal(calls[0].opts.contextInfo.forwardedNewsletterMessageInfo.newsletterJid, '120363401194818136@newsletter')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.title, 'BAYMAX MD')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.body, 'Owner: Cyberdogg • Credits: Tylor White')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.thumbnailUrl, 'https://files.catbox.moe/gux10e.jpg')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.renderLargerThumbnail, true)
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.sourceUrl, 'https://whatsapp.com/channel/test')
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.mediaUrl, 'https://whatsapp.com/channel/test')
   assert.ok(chats.has('test@s.whatsapp.net'))
 })
-test('sendMenu bare-text fallback when channel context is rejected', async () => {
+test('sendMenu bare-text fallback when linked context is rejected', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
   const { calls, context } = menuContextForTest()
-  context.socket = { sendMessage: async (jid, content) => { if (content.contextInfo) throw new Error('bad-request'); calls.push({ jid, opts: content }) } }
+  let attempts = 0
+  context.socket = { sendMessage: async (jid, content) => { attempts += 1; if (content.contextInfo) throw new Error('bad-request'); calls.push({ jid, opts: content }) } }
   vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
-  assert.ok(calls.some((c) => c.opts.text && c.opts.text.includes('tree') && !c.opts.contextInfo), 'bare long list still sent')
+  assert.equal(attempts, 2, 'linked attempt + one bare retry')
+  assert.equal(calls.length, 1, 'one delivered bare long list')
+  assert.ok(calls[0].opts.text.includes('tree') && !calls[0].opts.contextInfo && !calls[0].opts.image)
 })
 test('fresh or invalid settings default to iPhone; explicit saved styles remain intact', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
@@ -175,18 +184,14 @@ test('single and multi convenience launch commands pass through the supervisor',
   }
 })
 
-test('sendMenu retries bundled menu image when default image send fails', async () => {
+test('sendMenu linked thumbnail defaults to gux10e and never sends a separate image', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8')
-  const { calls, context, photo } = menuContextForTest()
-  let imageAttempts = 0
-  context.socket = { sendMessage: async (jid, content) => {
-    if (content.image) { imageAttempts += 1; if (imageAttempts === 1) throw new Error('bad-request'); }
-    calls.push({ jid, opts: content })
-  } }
+  const { calls, context } = menuContextForTest()
   vm.runInNewContext(source.slice(source.indexOf('function configuredMenuChannelJid('), source.indexOf('function menuContext(')) + source.slice(source.indexOf('// .menu (DM + group)'), source.indexOf('// Chats that recently got the menu')), context)
   await context.sendMenu('test@s.whatsapp.net', 'Tester')
-  assert.equal(imageAttempts, 2, 'default image then bundled fallback')
-  assert.deepEqual(calls[0].opts.image, Buffer.from('bundled-menu-1'))
-  assert.ok(calls.some((c) => c.opts.text && c.opts.text.includes('tree')), 'long list still sent')
+  assert.equal(calls.length, 1)
+  assert.ok(!calls[0].opts.image)
+  assert.equal(calls[0].opts.contextInfo.externalAdReply.thumbnailUrl, 'https://files.catbox.moe/gux10e.jpg')
   assert.ok(source.includes("MENU_IMAGE_URL = process.env.MENU_IMAGE_URL || 'https://files.catbox.moe/gux10e.jpg'"))
+  assert.ok(source.includes('renderLargerThumbnail: true'))
 })

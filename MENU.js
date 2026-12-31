@@ -12,9 +12,9 @@ module.exports = {
   mood: '🌙',
   // Bundled photos rotate in order; custom media takes priority.
   menuLocalMedia: ['menu-1.jpeg', 'menu-2.jpeg', 'menu-3.jpeg', 'menu-4.jpeg'],
-  // Owner's menu photos: these rotate on every .menu, in this order.
-  // First entry is the default menu image (used first after an update);
-  // if fetching it fails, the bundled assets/menu-1.jpeg is sent instead.
+  // Owner's menu photos. First entry is the default bot image shown as the
+  // large externalAdReply thumbnail linked into the single .menu message;
+  // .menu does not send a separate image message.
   menuMedia: [
     'https://files.catbox.moe/gux10e.jpg',
     'https://files.catbox.moe/jtiunz.jpg',

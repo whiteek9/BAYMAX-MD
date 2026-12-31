@@ -55,7 +55,9 @@ test('list style sends one catalog card with See all options and Menu/Info/Live 
     'quoted }',
     "isGroup(jid) ? { contextInfo: menuContext() }"
   ]) assert.ok(listMenu.includes(value), value)
-  assert.ok(source.includes('style=long-list'), '.menu is one long list for every style')
+  assert.ok(source.includes('style=linked-long-list'), '.menu is one linked long list for every style')
+  assert.ok(source.includes('externalAdReply: {'), '.menu thumbnail is linked into the same message')
+  assert.ok(source.includes('renderLargerThumbnail: true'), '.menu thumbnail renders larger')
   // MENU.js bundled menu photos must survive loadMenu(), not be dropped on the floor.
   assert.ok(source.includes('menuLocalMedia: Array.isArray(menu.menuLocalMedia) ? menu.menuLocalMedia : []'))
 })

@@ -1506,11 +1506,12 @@ async function sendListMenu(jid, requester, quoted) {
   menuReplyChats.set(jid, Date.now())
 }
 
-// .menu (DM + group): rotating menu image first (short caption), then ONE
-// long text message with the full command list — never segments for a
-// normal menu. The text ends with the channel quote/footer and carries
+// .menu (DM + group): ONE linked entity, not separate image + text.
+// A single long text message carries the full command list, an
+// externalAdReply large-thumbnail card (default bot image), and
 // forwardedNewsletterMessageInfo so WhatsApp shows "View Channel".
-// Only a menu over WhatsApp's safe ~60k text limit is chunked.
+// The text ends with the channel quote/footer. Only a menu over
+// WhatsApp's safe ~60k text limit is chunked.
 const MENU_TEXT_LIMIT = 60000
 
 function menuChannelFooter(menuConfig) {
@@ -1525,16 +1526,28 @@ function menuChannelFooter(menuConfig) {
   ].join('\n')
 }
 
-function menuNewsletterContext(menuConfig) {
+function menuLinkedContext(menuConfig) {
   const newsletterJid = configuredMenuChannelJid(menuConfig)
-  if (!newsletterJid) return null
+  const channelUrl = menuChannelUrl(menuConfig)
+  const linkUrl = channelUrl || MENU_IMAGE_URL
   return {
-    isForwarded: true,
-    forwardingScore: 999,
-    forwardedNewsletterMessageInfo: {
-      newsletterJid,
-      newsletterName: resolvedChannel?.name || menuConfig.channelName || BOT_NAME,
-      serverMessageId: -1
+    ...(newsletterJid ? {
+      isForwarded: true,
+      forwardingScore: 999,
+      forwardedNewsletterMessageInfo: {
+        newsletterJid,
+        newsletterName: resolvedChannel?.name || menuConfig.channelName || BOT_NAME,
+        serverMessageId: -1
+      }
+    } : {}),
+    externalAdReply: {
+      title: BOT_NAME,
+      body: `Owner: ${menuConfig.ownerName} • Credits: ${menuConfig.credits || 'Tylor White'}`,
+      mediaType: 1,
+      renderLargerThumbnail: true,
+      thumbnailUrl: MENU_IMAGE_URL,
+      sourceUrl: linkUrl,
+      mediaUrl: linkUrl
     }
   }
 }
@@ -1551,46 +1564,26 @@ async function sendPlainMenuText(jid, requester, quoted) {
     menuChannelFooter(menuConfig)
   ].join('\n')
 
-  // 1) Menu image first (default https://files.catbox.moe/gux10e.jpg via
-  // MENU.js rotation). Fetch failure already falls back to the bundled
-  // picture in menuHeaderImageWithSource; a send failure retries bundled
-  // once. Image failure must never block the list.
-  try {
-    const { image, source } = await withTimeout(menuHeaderImageWithSource(menuConfig), 12000, 'Menu image')
-    try {
-      await withTimeout(socket.sendMessage(jid, { image, caption: `🩺 *${BOT_NAME}*` }), 15000, 'Menu image send')
-      console.log(`[MENU] Menu image sent chat=${jid} source=${source}`)
-    } catch (sendError) {
-      console.log(`[MENU] Menu image send failed chat=${jid} source=${source} error=${describeSendError(sendError)}; retrying bundled assets/menu-1.jpeg`)
-      logger.warn({ err: sendError, jid, source }, 'Menu image send failed; retrying bundled picture')
-      const bundled = bundledMenuImage()
-      if (!bundled || bundled === image) throw sendError
-      await withTimeout(socket.sendMessage(jid, { image: bundled, caption: `🩺 *${BOT_NAME}*` }), 15000, 'Menu image bundled send')
-      console.log(`[MENU] Menu image sent chat=${jid} source=bundled:assets/menu-1.jpeg (fallback)`)
-    }
-  } catch (error) {
-    console.log(`[MENU] Menu image failed chat=${jid} error=${describeSendError(error)}; sending long list only`)
-    logger.warn({ err: error, jid }, 'Menu image failed; sending long list only')
-  }
-
-  // 2) One long list message in the same chat (LID/PN addressing preserved).
-  const contextInfo = menuNewsletterContext(menuConfig)
+  // One linked message in the same chat (LID/PN/group addressing preserved):
+  // thumbnail card + full list + View Channel context together. No separate
+  // image message and no auto-delete.
+  const contextInfo = menuLinkedContext(menuConfig)
   const chunks = text.length > MENU_TEXT_LIMIT ? chunkText(text, MENU_TEXT_LIMIT) : [text]
   try {
     let result
     for (let i = 0; i < chunks.length; i += 1) {
       const content = { text: chunks[i] }
-      if (i === 0 && contextInfo) content.contextInfo = contextInfo
+      if (i === 0) content.contextInfo = contextInfo
       result = await socket.sendMessage(jid, content, i === 0 && quoted ? { quoted } : {})
     }
     menuReplyChats.set(jid, Date.now())
-    console.log(`[MENU] Long menu sent chat=${jid} chars=${text.length} messages=${chunks.length} channel=${contextInfo?.forwardedNewsletterMessageInfo?.newsletterJid || 'none'}`)
+    console.log(`[MENU] Linked menu sent chat=${jid} chars=${text.length} messages=${chunks.length} thumbnail=${MENU_IMAGE_URL} channel=${contextInfo.forwardedNewsletterMessageInfo?.newsletterJid || 'none'}`)
     return result
   } catch (error) {
-    // Channel context / quote rejected: retry the SAME text bare, once,
-    // still one message (footer quote remains at the end). No delete.
-    console.log(`[MENU] Long menu with channel context failed chat=${jid} error=${describeSendError(error)}; retrying bare text once`)
-    logger.warn({ err: error, jid }, 'Long menu failed; retrying bare text')
+    // Linked thumbnail/channel context or quote rejected: retry the SAME
+    // text bare, once, still one message (footer quote remains at the end).
+    console.log(`[MENU] Linked menu failed chat=${jid} error=${describeSendError(error)}; retrying bare text once`)
+    logger.warn({ err: error, jid }, 'Linked menu failed; retrying bare text')
     let result
     for (const chunk of chunks) result = await socket.sendMessage(jid, { text: chunk })
     menuReplyChats.set(jid, Date.now())
@@ -1601,7 +1594,7 @@ async function sendPlainMenuText(jid, requester, quoted) {
 
 async function sendMenu(jid, requester, { forceText = false, quoted } = {}) {
   void forceText
-  console.log(`[MENU] Request chat=${jid} style=long-list`)
+  console.log(`[MENU] Request chat=${jid} style=linked-long-list`)
   return sendPlainMenuText(jid, requester, quoted)
 }
 
